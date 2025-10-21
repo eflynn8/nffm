@@ -1,10 +1,12 @@
 from functools import partial
+import time
 import torch
 from torch import nn
 import numpy as np
 from scipy import ndimage as ndi
 from collections import defaultdict
 from tqdm import tqdm
+from gridData import Grid
 from itertools import chain
 from funcmol.models.mfn import GaborNet
 
@@ -185,6 +187,12 @@ class Decoder(nn.Module):
         # 2. find peaks (atom coordinates)
         fabric.print(">> Finding peaks")
         for idx, grid in tqdm(enumerate(grids)):
+            if idx == 0:
+                ## Output grids to dx file for debugging
+                time_str = time.strftime("%Y%m%d-%H%M%S")
+                file_paths = tensor_to_dx(grid, f"density_grids/debug_2/fm_qm9_grid_{time_str}")
+                print(f"Density grids are printed at {file_paths}")
+
             mol_init = get_atom_coords(grid, rad=config["dset"]["atomic_radius"])
             if mol_init is not None:
                 mol_init = _normalize_coords(mol_init, self.grid_dim)
@@ -420,3 +428,57 @@ def get_grid(grid_dim):
         [[a, b, c] for a in discrete_grid for b in discrete_grid for c in discrete_grid]
     )
     return discrete_grid, full_grid
+
+def tensor_to_dx(
+        tensor: torch.Tensor,
+        file_prefix: str,
+        origin=(0.0, 0.0, 0.0),
+        spacing=(1.0, 1.0, 1.0),
+    ):
+
+    assert tensor.ndim == 4, "Expected (C, Z, Y, X)"
+    C, Z, Y, X = tensor.shape
+
+    # Build edges in (X, Y, Z) order to match the data array we pass to Grid
+    ox, oy, oz = origin
+    dx, dy, dz = spacing
+    xedges = np.linspace(ox, ox + dx * X, X + 1, endpoint=True)
+    yedges = np.linspace(oy, oy + dy * Y, Y + 1, endpoint=True)
+    zedges = np.linspace(oz, oz + dz * Z, Z + 1, endpoint=True)
+
+    out_paths = []
+    # Convert once to CPU float32
+    t_cpu = tensor.detach().to(dtype=torch.float32, device="cpu")
+
+    for c in range(C):
+        # (Z, Y, X) -> (X, Y, Z) so that z is the innermost / fastest axis on write
+        arr_xyz = t_cpu[c].permute(2, 1, 0).contiguous().numpy()  # shape (X, Y, Z)
+
+        # Create grid with edges matching the array axis order
+        g = Grid(arr_xyz, edges=[xedges, yedges, zedges])
+        out_path = f"{file_prefix}_c{c}.dx"
+        g.export(out_path)
+        out_paths.append(out_path)
+
+    return out_paths
+    
+    # C, Z, Y, X = tensor.shape
+    # ox, oy, oz = origin
+    # dx, dy, dz = spacing
+
+    # x_edges = np.linspace(ox, ox + dx * X, X + 1, endpoint=True)
+    # y_edges = np.linspace(oy, oy + dy * Y, Y + 1, endpoint=True)
+    # z_edges = np.linspace(oz, oz + dz * Z, Z + 1, endpoint=True)
+
+    # out_paths = []
+    # t_cpu = tensor.detach().to(dtype=torch.float32, device="cpu")
+
+    # for c in range(C):
+    #     arr = t_cpu[c].numpy()
+    #     g = Grid(arr, edges=[x_edges, y_edges, z_edges])
+    #     out_path = f"{file_prefix}_c{c}.dx"
+    #     g.export(out_path)
+    #     out_paths.append(out_path)
+    
+    # return out_paths
+

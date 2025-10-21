@@ -1,9 +1,12 @@
+from funcmol.utils.utils_base import save_xyz, convert_xyzs_to_sdf
 import torch
 import torch.nn as nn
+from torchdiffeq import odeint
+from tqdm import tqdm
+import os
 
-latent_dim = 128
-hidden     = 512
-device     = "cuda" if torch.cuda.is_available() else "cpu"
+# hidden     = 512
+# device     = "cuda" if torch.cuda.is_available() else "cpu"
 
 # create nffm
 def create_nffm(config: dict, fabric: object):
@@ -17,9 +20,10 @@ def create_nffm(config: dict, fabric: object):
     Returns:
         torch.nn.Module: The compiled FuncMol model.
     """
-    x_dim = config["dset"]["batch_size"]
-    code_dim = config["decoder"]["code_dim"]
-    model = NFFM(x_dim, code_dim, config, fabric=fabric)
+    x_dim = config["decoder"]["code_dim"]
+    hidden_dim = 512
+    time_dim = 256
+    model = NFFM(x_dim, hidden_dim, time_dim, config, fabric=fabric)
 
     # n params
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -30,33 +34,127 @@ def create_nffm(config: dict, fabric: object):
     return model
 
 class NFFM(nn.Module):
-    def __init__(self, x_dim, hidden, config: dict, fabric):
+    def __init__(self, x_dim, hidden, time_dim, config: dict, fabric):
         super().__init__()
         self.device = fabric.device
 
         # simple time encoder (you can replace with Fourier features)
         self.time_mlp = nn.Sequential(
-            nn.Linear(1, hidden//4),
+            nn.Linear(1, time_dim),
             nn.SiLU(),
-            nn.Linear(1 if hidden//4 == 0 else hidden//4, hidden//4),
+            nn.Linear(time_dim, time_dim),
             nn.SiLU(),
         )
         self.flow_matcher = nn.Sequential(
-            nn.Linear(x_dim + hidden//4, hidden),
+            nn.Linear(x_dim + time_dim, hidden),
             nn.SiLU(),
             nn.Linear(hidden, hidden),
             nn.SiLU(),
             nn.Linear(hidden, x_dim)  # outputs velocity in R^d
         )
 
-        def forward(self, x_t, t):
-            """
-            x_t: [B, d]
-            t  : [B, 1] in [0,1]
-            """
-            t_feat = self.time_mlp(t)
-            h = torch.cat([x_t, t_feat], dim=-1)
-            return self.flow_matcher(h)
+    def forward(self, x_t, t):
+        """
+        x_t: [B, d]
+        t  : [B, 1] in [0,1]
+        """
+        if t.dim() == 1:
+            t = t.unsqueeze(-1)
+        if t.size(0) != x_t.size(0):
+            t = t.expand(x_t.size(0), 1)
+        t_feat = self.time_mlp(t)              # [B, time_dim]
+        h = torch.cat([x_t, t_feat], dim=-1)   # [B, x_dim + time_dim]
+        return self.flow_matcher(h)
+    
+    def sample(
+        self,
+        dec: object,
+        num_samples: int,
+        num_steps: int,
+        save_dir: str,
+        config: dict,
+        fabric: object,
+        base_std: float = 1.0,
+    ) -> torch.Tensor:
+        """
+        Integrate dx/dt = v_theta(x, t) from t=0→1 with fixed-step Euler.
+
+        Args:
+            model: your flow-matching network (possibly wrapped or compiled).
+            num_samples: number of samples to draw.
+            latent_dim: dimensionality of latent codes.
+            num_steps: Euler steps between t=0 and t=1.
+            device: torch device.
+            base_std: std of the base p0 ~ N(0, base_std^2 I).
+
+        Returns:
+            x_1: [num_samples, latent_dim] tensor of samples.
+        """
+        # self.eval()
+
+
+        # # Initial state x(0) ~ N(0, I * base_std^2)
+        # x0 = torch.randn(num_samples, code_dim, device=self.device) * base_std
+
+        # # Time grid (needed for saving trajectory; Euler uses a fixed step size)
+        # t0, t1 = 0.0, 1.0
+        # t_eval = torch.linspace(t0, t1, num_steps + 1, device=self.device)
+
+        # # Wrap the model so it matches torchdiffeq's f(t, x) signature
+        # vf = NFFM(self).to(self.device)
+
+        # # Fixed-step Euler requires a step_size in options
+        # step = (t1 - t0) / num_steps
+        # traj = odeint(vf, x0, t_eval, method="euler", options={"step_size": step})
+        # # traj: [T, B, D]; last state is at t=1
+        # x1 = traj[-1]
+
+        self.eval()
+
+        code_dim = config["decoder"]["code_dim"]
+
+        # Initial condition x(0) ~ N(0, base_std^2 I)
+        x0 = torch.randn(num_samples, code_dim, device=self.device) * base_std
+
+        # Time grid & fixed step (torchdiffeq wants both for Euler)
+        t0, t1 = 0.0, 1.0
+        t_eval = torch.linspace(t0, t1, num_steps + 1, device=self.device)
+        step = (t1 - t0) / num_steps
+
+        # torchdiffeq expects f(t, x) -> dx/dt; adapt our forward(x, t_batch)
+        def f(t_scalar: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+            # t_scalar is a scalar tensor; expand to [B,1] to match our model
+            t_batch = torch.full((x.shape[0], 1), float(t_scalar), device=x.device, dtype=x.dtype)
+            return self.forward(x, t_batch)
+
+        # Integrate with Euler; traj: [T, B, D]
+        traj = odeint(func=f, y0=x0, t=t_eval, method="euler", options={"step_size": step})
+        codes = traj[-1]
+        
+        # codes = torch.cat(x1, dim=0)
+        # mols = dec_module.codes_to_molecules(codes, unnormalize=config["normalize_codes"], fabric=fabric, config=config)
+        # need to batch the codes to avoid OOM
+        if config["dset"]["grid_dim"] >= 96 and codes.size(0) >= 2000:
+            batch_size_render_codes = 2000
+        elif config["dset"]["grid_dim"] >= 64 and codes.size(0) >= 5000:
+            batch_size_render_codes = 5000
+        else:
+            batch_size_render_codes = codes.size(0)
+        batched_codes = torch.split(codes, batch_size_render_codes, dim=0)
+        mols = []
+        fabric.print(f">> Splitting codes for rendering in batches of {batch_size_render_codes}")
+        for batched_code in tqdm(batched_codes):
+            mols += dec.codes_to_molecules(batched_code, unnormalize=config["normalize_codes"], fabric=fabric, config=config)
+
+        # save the molecules in sdf file
+        save_dir = os.path.join(os.getcwd(), save_dir)
+        molecules_xyz = save_xyz(mols, save_dir, fabric, atom_elements=config["dset"]["elements"])
+        convert_xyzs_to_sdf(save_dir, fabric=fabric)
+
+        # del mols, codes, batched_codes
+
+        return molecules_xyz
+
 
 # model = NFFM(latent_dim, hidden).to(device)
 # optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=1e-4)
@@ -65,35 +163,10 @@ def sample_data(batch_size):
     ## Use Dataloader to return batch of codes (maybe normalized?)
     return None
 
-def sample_normal(batch_size):
+def sample_normal(batch_size, latent_dim):
     return torch.randn(batch_size, latent_dim)
 
 def sample_time(batch_size, eps=1e-4):
     t = torch.rand(batch_size, 1)
     return t.clamp(eps, 1 - eps)
 
-# def train(batch_size=256):
-#     model.train()
-#     optimizer.zero_grad()
-
-#     x1 = sample_data(batch_size).to(device)
-#     x0 = sample_normal(batch_size).to(device)
-#     t = sample_time(batch_size).to(device)
-
-#     ## Do interpolation between x1 and x0
-#     x_t = (1.0 - t) * x0 + t * x1
-
-#     ## Calculate target velocity
-#     v_star = x1 - x0
-
-#     ## Predict velocity with model
-#     v_hat = model(x_t, t)
-
-#     ## Calculate loss
-#     loss = (v_hat - v_star).pow(2).mean()
-
-#     ## Update model and optimizer
-#     loss.backward()
-#     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-#     optimizer.step()
-#     return loss.item()

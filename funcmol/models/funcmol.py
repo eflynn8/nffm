@@ -3,6 +3,7 @@ import os
 
 import torch
 from torch import nn
+from torchdiffeq import odeint
 from tqdm import tqdm
 from funcmol.utils.utils_fm import add_noise_to_code
 from funcmol.utils.utils_base import save_xyz, convert_xyzs_to_sdf
@@ -226,7 +227,8 @@ class FuncMol(nn.Module):
         elif config["dset"]["grid_dim"] >= 64 and codes.size(0) >= 5000:
             batch_size_render_codes = 5000
         else:
-            batch_size_render_codes = codes.size(0)
+            # batch_size_render_codes = codes.size(0)
+            batch_size_render_codes = 500
         batched_codes = torch.split(codes, batch_size_render_codes, dim=0)
         mols = []
         fabric.print(f">> Splitting codes for rendering in batches of {batch_size_render_codes}")
