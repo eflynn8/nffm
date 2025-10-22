@@ -10,7 +10,7 @@ defaults:
 debug: False
 wandb: True
 seed: 1234
-nf_pretrained_path: exps/neural_field/nf_qm9_20250801_155655_444955
+nf_pretrained_path: exps/neural_field/nf_qm9_20250922_164430_902814
 exp_dir: exps/funcmol
 exp_name: "fm_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
 dirname: "${exp_dir}/${exp_name}"
@@ -23,11 +23,11 @@ on_the_fly: True  # use False if codes are computed offline.
 codes_dir: "${nf_pretrained_path}/codes/"
 
 # training params
-num_epochs: 50000
+num_epochs: 15
 dset:
   # batch_size: 2048
   batch_size: 512
-sample_every: 100
+sample_every: 5
 decoder:
   code_dim: 1024
 num_augmentations: null
