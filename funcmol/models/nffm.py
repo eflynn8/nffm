@@ -2,6 +2,7 @@ from funcmol.utils.utils_base import save_xyz, convert_xyzs_to_sdf
 import torch
 import torch.nn as nn
 from torchdiffeq import odeint
+import torch.nn.functional as F
 from tqdm import tqdm
 import os
 import math
@@ -83,12 +84,59 @@ class NFFM(nn.Module):
         nn.init_zeros_(self.output.bias)
 
         ## Residual blocks with FiLM
-        self.norm1s = nn.ModuleList([nn.LayerNorm(hidden) for _ in range(depth)])
+        self.norm1s = nn.ModuleList([nn.LayerNorm(self.hidden) for _ in range(self.depth)])
+        self.fc1s = nn.ModuleList([nn.Linear(self.hidden, self.hidden) for _ in range(self.depth)])
+        self.gammas = nn.ModuleList([nn.Linear(self.time_dim, self.hidden) for _ in range(self.depth)])
+        self.betas = nn.ModuleList([nn.Linear(self.time_dim, self.hidden) for _ in range(depth)])
+        self.fc2s = nn.ModuleList([nn.Linear(self.hidden, self.hidden) for _ in range(self.depth)])
+        self.dropouts = nn.ModuleList([nn.Dropout(self.dropout) for _ in range(self.depth)])
 
+        for fc2 in self.fc2s:
+            nn.init.zeros_(fc2.weight)
+            nn.init.zeros_(fc2.bias)
+        
+    ## Time embedding helper
+    def _time_embed(self, t: torch.Tensor) -> torch.Tensor:
+        # t: [B,1] (or [B]), output: [B, time_dim]
+        if t.dim() == 1:
+            t = t.unsqueeze(-1)
+        ang = t * self.freqs  # [B, F]
+        fourier_vec = torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1)
+        h = F.silu(self.time_proj1(fourier_vec))
+        h = F.silu(self.time_proj2(h))
+        return h
 
+    def forward(self, x_t: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        """
+        x_t: [B, x_dim]
+        t  : [B, 1] (or [B])
+        returns: velocity [B, x_dim]
+        """
+        if t.dim() == 1:
+            t = t.unsqueeze(-1)
+        if t.size(0) != x_t.size(0):
+            t = t.expand(x_t.size(0), 1)
 
+        t_embed = self._time_embed(t)
+        h = F.silu(input(x_t))
 
-    def forward(self, x_t, t):
+        ## Pass through variable depth MLPRes + FiLM
+        # Norm -> Linear -> FiLM -> Act -> Drop -> Linear -> Residual
+        for i in range(self.depth):
+            y = self.norm1s[i](h)
+            y = self.fc1s[i](y)
+            y = y * (1 + self.gammas[i](t_embed)) + self.betas[i](t_embed)
+            y = F.silu(y)
+            y = self.dropouts[i](y)
+            y = self.fc2s[i](y)
+            h = h + y
+
+        h = F.layer_norm(h, (self.hidden,))
+        v = self.output(h)
+        return v
+
+    ## forward for simple time embedding and flow matcher
+    def old_forward(self, x_t, t):
         """
         x_t: [B, d]
         t  : [B, 1] in [0,1]
@@ -115,9 +163,9 @@ class NFFM(nn.Module):
         Integrate dx/dt = v_theta(x, t) from t=0→1 with fixed-step Euler.
 
         Args:
-            model: your flow-matching network (possibly wrapped or compiled).
+            dec: trained decoder.
             num_samples: number of samples to draw.
-            latent_dim: dimensionality of latent codes.
+            latent_dim: dimensionality of neural field codes.
             num_steps: Euler steps between t=0 and t=1.
             device: torch device.
             base_std: std of the base p0 ~ N(0, base_std^2 I).
