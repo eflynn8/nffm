@@ -4,6 +4,7 @@ import torch.nn as nn
 from torchdiffeq import odeint
 from tqdm import tqdm
 import os
+import math
 
 # hidden     = 512
 # device     = "cuda" if torch.cuda.is_available() else "cpu"
@@ -34,17 +35,33 @@ def create_nffm(config: dict, fabric: object):
     return model
 
 class NFFM(nn.Module):
-    def __init__(self, x_dim, hidden, time_dim, config: dict, fabric):
+    def __init__(
+            self,
+            x_dim: int,
+            hidden: int,
+            depth: int,
+            time_dim: int,
+            num_freqs: int,
+            dropout: float,
+            config: dict,
+            fabric):
+        
         super().__init__()
         self.device = fabric.device
+        self.x_dim = x_dim
+        self.hidden = hidden
+        self.depth = depth
+        self.num_freqs = num_freqs
+        self.dropout = dropout
 
-        # simple time encoder (you can replace with Fourier features)
+        ## basic time encoder
         self.time_mlp = nn.Sequential(
             nn.Linear(1, time_dim),
             nn.SiLU(),
             nn.Linear(time_dim, time_dim),
             nn.SiLU(),
         )
+        ## basic flow matcher
         self.flow_matcher = nn.Sequential(
             nn.Linear(x_dim + time_dim, hidden),
             nn.SiLU(),
@@ -52,6 +69,10 @@ class NFFM(nn.Module):
             nn.SiLU(),
             nn.Linear(hidden, x_dim)  # outputs velocity in R^d
         )
+
+        ## Fourier time embedding
+        freqs = torch.arange(num_freqs, dtype=torch.float32)
+        self.register_buffer("freqs", (2.0 ** freqs) * math.pi)
 
     def forward(self, x_t, t):
         """
@@ -90,24 +111,6 @@ class NFFM(nn.Module):
         Returns:
             x_1: [num_samples, latent_dim] tensor of samples.
         """
-        # self.eval()
-
-
-        # # Initial state x(0) ~ N(0, I * base_std^2)
-        # x0 = torch.randn(num_samples, code_dim, device=self.device) * base_std
-
-        # # Time grid (needed for saving trajectory; Euler uses a fixed step size)
-        # t0, t1 = 0.0, 1.0
-        # t_eval = torch.linspace(t0, t1, num_steps + 1, device=self.device)
-
-        # # Wrap the model so it matches torchdiffeq's f(t, x) signature
-        # vf = NFFM(self).to(self.device)
-
-        # # Fixed-step Euler requires a step_size in options
-        # step = (t1 - t0) / num_steps
-        # traj = odeint(vf, x0, t_eval, method="euler", options={"step_size": step})
-        # # traj: [T, B, D]; last state is at t=1
-        # x1 = traj[-1]
 
         self.eval()
 
