@@ -24,8 +24,11 @@ def create_nffm(config: dict, fabric: object):
     """
     x_dim = config["decoder"]["code_dim"]
     hidden_dim = 512
+    depth = 1
     time_dim = 256
-    model = NFFM(x_dim, hidden_dim, time_dim, config, fabric=fabric)
+    num_freqs = 32
+    dropout = 0.0
+    model = NFFM(x_dim, hidden_dim, depth, time_dim, num_freqs, dropout, config, fabric=fabric)
 
     # n params
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -52,6 +55,7 @@ class NFFM(nn.Module):
         self.x_dim = x_dim
         self.hidden = hidden
         self.depth = depth
+        self.time_dim = time_dim
         self.num_freqs = num_freqs
         self.dropout = dropout
 
@@ -81,7 +85,7 @@ class NFFM(nn.Module):
         self.input = nn.Linear(x_dim, hidden)
         self.output = nn.Linear(hidden, x_dim)
         nn.init.zeros_(self.output.weight)
-        nn.init_zeros_(self.output.bias)
+        nn.init.zeros_(self.output.bias)
 
         ## Residual blocks with FiLM
         self.norm1s = nn.ModuleList([nn.LayerNorm(self.hidden) for _ in range(self.depth)])
@@ -102,8 +106,8 @@ class NFFM(nn.Module):
             t = t.unsqueeze(-1)
         ang = t * self.freqs  # [B, F]
         fourier_vec = torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1)
-        h = F.silu(self.time_proj1(fourier_vec))
-        h = F.silu(self.time_proj2(h))
+        h = F.silu(self.time_proj_1(fourier_vec))
+        h = F.silu(self.time_proj_2(h))
         return h
 
     def forward(self, x_t: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
