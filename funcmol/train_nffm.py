@@ -139,7 +139,7 @@ def main(config):
                 if fabric.global_rank == 0:
                     try:
                         sample(nffm_ema, dec_module, config, fabric)
-                        # print("Pretending to sample but actually not")
+                        # sample(nffm, dec_module, config, fabric)
                     except Exception as e:
                         fabric.print(f"Error during sampling: {e}")
             # save
@@ -234,10 +234,6 @@ def train_flow_matcher(
         model_ema.update(model)
         metrics.update(loss)
     
-    # fabric.backward(loss)
-    # torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-    # optimizer.step()
-    # return loss.item(), acc_iter
     return metrics.compute().item(), acc_iter
 
 def train_denoiser(

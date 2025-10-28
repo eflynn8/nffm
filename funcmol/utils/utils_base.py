@@ -5,6 +5,7 @@ import os
 import torch
 from wandb.integration.lightning.fabric import WandbLogger
 from lightning.fabric.strategies import DDPStrategy
+import time
 
 
 from funcmol.utils.constants import PADDING_INDEX
@@ -167,7 +168,11 @@ def convert_xyzs_to_sdf(path_xyzs: str, fname: str = None, delete: bool = True, 
     """
     fname = "molecules_obabel.sdf" if fname is None else fname
     fabric.print(f">> process .xyz files and save in .sdf in {path_xyzs}")
+    timestr = time.strftime("%Y%m%d-%H%M%S")
+    cmd = f"cp {path_xyzs}/{fname} {path_xyzs}/molecules_obabel_{timestr}.sdf"
+    os.system(cmd)
     cmd = f"obabel {path_xyzs}/*xyz -osdf -O {path_xyzs}/{fname} --title  end"
+    # cmd = f"if [ -f {path_xyzs}/{fname} ]; then obabel {path_xyzs}/*xyz -osdf -O {path_xyzs}/{fname} -a --title end; else obabel {path_xyzs}/*xyz -osdf -O {path_xyzs}/{fname} --title  end; fi"
     os.system(cmd)
     if delete:
         os.system(f"rm {path_xyzs}/*.xyz")

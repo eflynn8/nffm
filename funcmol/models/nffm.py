@@ -7,9 +7,6 @@ from tqdm import tqdm
 import os
 import math
 
-# hidden     = 512
-# device     = "cuda" if torch.cuda.is_available() else "cpu"
-
 # create nffm
 def create_nffm(config: dict, fabric: object):
     """
@@ -23,11 +20,11 @@ def create_nffm(config: dict, fabric: object):
         torch.nn.Module: The compiled FuncMol model.
     """
     x_dim = config["decoder"]["code_dim"]
-    hidden_dim = 512
-    depth = 1
+    hidden_dim = 1024
+    depth = 6
     time_dim = 256
-    num_freqs = 32
-    dropout = 0.0
+    num_freqs = 64
+    dropout = 0.1
     model = NFFM(x_dim, hidden_dim, depth, time_dim, num_freqs, dropout, config, fabric=fabric)
 
     # n params
@@ -122,7 +119,9 @@ class NFFM(nn.Module):
             t = t.expand(x_t.size(0), 1)
 
         t_embed = self._time_embed(t)
-        h = F.silu(input(x_t))
+        x_inp = self.input(x_t)
+        h = F.relu(x_inp)
+        # h = F.relu(input(x_t))
 
         ## Pass through variable depth MLPRes + FiLM
         # Norm -> Linear -> FiLM -> Act -> Drop -> Linear -> Residual
@@ -220,7 +219,7 @@ class NFFM(nn.Module):
         molecules_xyz = save_xyz(mols, save_dir, fabric, atom_elements=config["dset"]["elements"])
         convert_xyzs_to_sdf(save_dir, fabric=fabric)
 
-        # del mols, codes, batched_codes
+        del mols, codes, batched_codes
 
         return molecules_xyz
 

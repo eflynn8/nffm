@@ -24,17 +24,18 @@ codes_dir: "${nf_pretrained_path}/codes/"
 
 # training params
 # num_epochs: 50000
-num_epochs: 200
+num_epochs: 1000
 dset:
   # batch_size: 2048
   batch_size: 128
-sample_every: 10
+sample_every: 4
 decoder:
   code_dim: 1024
 num_augmentations: null
 
 # optim params
-lr: 1e-3
+# lr: 1e-3
+lr: 1e-4
 use_lr_schedule: 0
 num_warmup_iter: 4000
 wd: 1e-2
