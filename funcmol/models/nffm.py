@@ -21,7 +21,7 @@ def create_nffm(config: dict, fabric: object):
         torch.nn.Module: The compiled FuncMol model.
     """
     x_dim = config["decoder"]["code_dim"]
-    hidden_dim = 512
+    hidden_dim = 1024
     time_dim = 256
     model = NFFM(x_dim, hidden_dim, time_dim, config, fabric=fabric)
 

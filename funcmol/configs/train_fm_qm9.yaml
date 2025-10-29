@@ -23,7 +23,7 @@ on_the_fly: True  # use False if codes are computed offline.
 codes_dir: "${nf_pretrained_path}/codes/"
 
 # training params
-num_epochs: 15
+num_epochs: 2000
 dset:
   # batch_size: 2048
   batch_size: 512
