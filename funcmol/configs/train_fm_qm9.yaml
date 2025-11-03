@@ -33,7 +33,8 @@ decoder:
 num_augmentations: null
 
 # optim params
-lr: 1e-3
+# lr: 1e-3
+lr: 1e-4
 use_lr_schedule: 0
 num_warmup_iter: 4000
 wd: 1e-2

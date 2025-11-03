@@ -76,39 +76,6 @@ class NFFM(nn.Module):
         fabric: object,
         base_std: float = 1.0,
     ) -> torch.Tensor:
-        """
-        Integrate dx/dt = v_theta(x, t) from t=0→1 with fixed-step Euler.
-
-        Args:
-            model: your flow-matching network (possibly wrapped or compiled).
-            num_samples: number of samples to draw.
-            latent_dim: dimensionality of latent codes.
-            num_steps: Euler steps between t=0 and t=1.
-            device: torch device.
-            base_std: std of the base p0 ~ N(0, base_std^2 I).
-
-        Returns:
-            x_1: [num_samples, latent_dim] tensor of samples.
-        """
-        # self.eval()
-
-
-        # # Initial state x(0) ~ N(0, I * base_std^2)
-        # x0 = torch.randn(num_samples, code_dim, device=self.device) * base_std
-
-        # # Time grid (needed for saving trajectory; Euler uses a fixed step size)
-        # t0, t1 = 0.0, 1.0
-        # t_eval = torch.linspace(t0, t1, num_steps + 1, device=self.device)
-
-        # # Wrap the model so it matches torchdiffeq's f(t, x) signature
-        # vf = NFFM(self).to(self.device)
-
-        # # Fixed-step Euler requires a step_size in options
-        # step = (t1 - t0) / num_steps
-        # traj = odeint(vf, x0, t_eval, method="euler", options={"step_size": step})
-        # # traj: [T, B, D]; last state is at t=1
-        # x1 = traj[-1]
-
         self.eval()
 
         code_dim = config["decoder"]["code_dim"]

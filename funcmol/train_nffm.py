@@ -39,7 +39,7 @@ def main(config):
 
     ##############################
     # load pretrained neural field
-    nf_checkpoint = fabric.load(os.path.join(config["nf_pretrained_path"], "frozen_model.pt"))
+    nf_checkpoint = fabric.load(os.path.join(config["nf_pretrained_path"], "model.pt"))
     enc, dec = load_neural_field(nf_checkpoint, fabric)
     dec_module = dec.module if hasattr(dec, "module") else dec
 
@@ -438,8 +438,10 @@ def sample(
     os.makedirs(dirname_out, exist_ok=True)
 
     t0 = time.time()
+    num_steps = 200
+    fabric.print(f">>Sampling with {num_steps} steps")
     with torch.no_grad():
-        _ = model.sample(dec=dec_module, num_samples=1, num_steps=50, save_dir=dirname_out, config=config, fabric=fabric)
+        _ = model.sample(dec=dec_module, num_samples=5, num_steps=num_steps, save_dir=dirname_out, config=config, fabric=fabric)
     tf = time.time()
     fabric.print(f">> done sampling (time ellapsed: {(tf - t0):.2f}s")
 
