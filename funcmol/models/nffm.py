@@ -20,11 +20,16 @@ def create_nffm(config: dict, fabric: object):
         torch.nn.Module: The compiled FuncMol model.
     """
     x_dim = config["decoder"]["code_dim"]
-    hidden_dim = 1024
-    depth = 6
-    time_dim = 256
-    num_freqs = 64
-    dropout = 0.1
+    hidden_dim = config["nffm"]["width"]
+    depth = config["nffm"]["depth"]
+    time_dim = config["nffm"]["time_dim"]
+    num_freqs = config["nffm"]["num_freqs"]
+    dropout = config["nffm"]["dropout"]
+    # hidden_dim = 1024
+    # depth = 4
+    # time_dim = 256
+    # num_freqs = 64
+    # dropout = 0.1
     model = NFFM(x_dim, hidden_dim, depth, time_dim, num_freqs, dropout, config, fabric=fabric)
 
     # n params
@@ -121,7 +126,6 @@ class NFFM(nn.Module):
         t_embed = self._time_embed(t)
         x_inp = self.input(x_t)
         h = F.relu(x_inp)
-        # h = F.relu(input(x_t))
 
         ## Pass through variable depth MLPRes + FiLM
         # Norm -> Linear -> FiLM -> Act -> Drop -> Linear -> Residual
@@ -152,7 +156,7 @@ class NFFM(nn.Module):
         h = torch.cat([x_t, t_feat], dim=-1)   # [B, x_dim + time_dim]
         return self.flow_matcher(h)
     
-    def sample(
+    def sample_old(
         self,
         dec: object,
         num_samples: int,
@@ -198,31 +202,85 @@ class NFFM(nn.Module):
         # Integrate with Euler; traj: [T, B, D]
         traj = odeint(func=f, y0=x0, t=t_eval, method="euler", options={"step_size": step})
         codes = traj[-1]
+
+        mols_xyz = make_molecules(codes, dec, save_dir, config, fabric)
+        return mols_xyz
+
+    def sample(
+            self,
+            dec: object,
+            num_samples: int,
+            num_steps: int,
+            save_dir: str,
+            config: dict,
+            fabric: object,
+            eps: float = 1e-4
+        ) -> torch.Tensor:
         
-        # codes = torch.cat(x1, dim=0)
-        # mols = dec_module.codes_to_molecules(codes, unnormalize=config["normalize_codes"], fabric=fabric, config=config)
-        # need to batch the codes to avoid OOM
-        if config["dset"]["grid_dim"] >= 96 and codes.size(0) >= 2000:
-            batch_size_render_codes = 2000
-        elif config["dset"]["grid_dim"] >= 64 and codes.size(0) >= 5000:
-            batch_size_render_codes = 5000
-        else:
-            batch_size_render_codes = codes.size(0)
-        batched_codes = torch.split(codes, batch_size_render_codes, dim=0)
-        mols = []
-        fabric.print(f">> Splitting codes for rendering in batches of {batch_size_render_codes}")
-        for batched_code in tqdm(batched_codes):
-            mols += dec.codes_to_molecules(batched_code, unnormalize=config["normalize_codes"], fabric=fabric, config=config)
+        self.eval()
+        
+        code_dim = int(config["decoder"]["code_dim"])
+        width = config["nffm"]["width"]
+        
+        x0 = sample_normal(num_samples, width)
+        ## Change out x0 with data and see if samples correctly
+        x0.to(self.device)
+        if x0.dim() == 1:
+            x0 = x0.unsqueeze(0)
+        t0 = 0.0
+        t1 = 1.0 - eps
+        dt = (t1 - t0) / float(num_steps)
 
-        # save the molecules in sdf file
-        save_dir = os.path.join(os.getcwd(), save_dir)
-        molecules_xyz = save_xyz(mols, save_dir, fabric, atom_elements=config["dset"]["elements"])
-        convert_xyzs_to_sdf(save_dir, fabric=fabric)
+        traj = [x0.clone()]
+        x = x0.to(self.device)
 
-        del mols, codes, batched_codes
 
-        return molecules_xyz
+        for i in range(num_steps):
+            t = t0 + i * dt
+            t_batch = torch.full((x.shape[0], 1), t, device=self.device)
 
+            ## Predict x1
+            x1_hat = self.forward(x, t_batch)
+
+            ## Calculate velocity field based on x1
+            v = (x1_hat - x) / max(1.0 - float(t), eps)
+            # v = x1_hat - x
+            ## Update x based on velocity
+            x = x + dt * v
+
+            traj.append(x.clone())
+
+        mols_xyz = make_molecules(x, dec, save_dir, config, fabric)
+        return x, mols_xyz
+
+def make_molecules(codes, dec, save_dir, config, fabric, fname=None):
+    # need to batch the codes to avoid OOM
+    if config["dset"]["grid_dim"] >= 96 and codes.size(0) >= 2000:
+        batch_size_render_codes = 2000
+    elif config["dset"]["grid_dim"] >= 64 and codes.size(0) >= 5000:
+        batch_size_render_codes = 5000
+    else:
+        batch_size_render_codes = codes.size(0)
+    batched_codes = torch.split(codes, batch_size_render_codes, dim=0)
+    mols = []
+    fabric.print(f">> Splitting codes for rendering in batches of {batch_size_render_codes}")
+    for batched_code in tqdm(batched_codes):
+        fabric.print(f">>Batched_code size: {batched_code.shape}")
+        mols += dec.codes_to_molecules(batched_code, unnormalize=config["normalize_codes"], fabric=fabric, config=config)
+
+    # save the molecules in sdf file
+    save_dir = os.path.join(os.getcwd(), save_dir)
+    molecules_xyz = save_xyz(mols, save_dir, fabric, atom_elements=config["dset"]["elements"])
+    convert_xyzs_to_sdf(save_dir, fname, fabric=fabric)
+    if fname is None:
+        fname = "obabel_sample_tensor"
+    torch.set_printoptions(profile="full")
+    with open(f"{save_dir}/{fname}.txt", "w") as f:
+        f.write(str(codes))
+
+    del mols, codes, batched_codes
+
+    return molecules_xyz
 
 # model = NFFM(latent_dim, hidden).to(device)
 # optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=1e-4)

@@ -167,9 +167,9 @@ def convert_xyzs_to_sdf(path_xyzs: str, fname: str = None, delete: bool = True, 
         None
     """
     fname = "molecules_obabel.sdf" if fname is None else fname
-    fabric.print(f">> process .xyz files and save in .sdf in {path_xyzs}")
+    fabric.print(f">> process .xyz files and save in .sdf in {path_xyzs}/{fname}")
     timestr = time.strftime("%Y%m%d-%H%M%S")
-    cmd = f"cp {path_xyzs}/{fname} {path_xyzs}/molecules_obabel_{timestr}.sdf"
+    cmd = f"cp {path_xyzs}/{fname} {path_xyzs}/{fname.split('.')[0]}_{timestr}.sdf"
     os.system(cmd)
     cmd = f"obabel {path_xyzs}/*xyz -osdf -O {path_xyzs}/{fname} --title  end"
     # cmd = f"if [ -f {path_xyzs}/{fname} ]; then obabel {path_xyzs}/*xyz -osdf -O {path_xyzs}/{fname} -a --title end; else obabel {path_xyzs}/*xyz -osdf -O {path_xyzs}/{fname} --title  end; fi"

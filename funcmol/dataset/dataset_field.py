@@ -340,6 +340,9 @@ def create_field_loaders(
     if config["debug"] or split in ["val", "test"]:
         indexes = list(range(len(dset)))
         random.Random(0).shuffle(indexes)
+        sample_one = False
+        if sample_one:
+            indexes = [2]
         if n_samples is not None:
             indexes = indexes[:n_samples]
         else:
