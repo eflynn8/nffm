@@ -11,7 +11,7 @@ seed: 1234
 exp_dir: exps/neural_field
 exp_name: "nf_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
 dirname: "${exp_dir}/${exp_name}"
-reload_model_path: null
+reload_model_path: "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/neural_field/nf_drugs_20250820_071618_261197"
 n_samples: None
 
 # training params
