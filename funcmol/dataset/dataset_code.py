@@ -31,9 +31,6 @@ class CodeDataset(Dataset):
         self.split = split
         self.codes_dir = os.path.join(codes_dir, self.split)
 
-        ##TODO: Remove, part of debugging
-        self.cache = {}
-
         # get list of codes
         self.list_codes = [
             f for f in os.listdir(self.codes_dir)
@@ -65,15 +62,15 @@ class CodeDataset(Dataset):
             - Prints the path of the loaded codes.
         """
         ## TODO: Put back to normal
-        # if index is None:
-        #     index = torch.randint(0, self.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
-        # code_path = os.path.join(self.codes_dir, self.list_codes[index])
-        # print(">> loading codes: ", code_path)
-        # self.curr_codes = torch.load(code_path, weights_only=False)
-
-        code_path = os.path.join(self.codes_dir, "debug_codes_0002_0.pt")
+        if index is None:
+            index = torch.randint(0, self.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
+        code_path = os.path.join(self.codes_dir, self.list_codes[index])
         print(">> loading codes: ", code_path)
-        self.curr_codes = torch.load(code_path, weights_only=False).reshape(1, -1)
+        self.curr_codes = torch.load(code_path, weights_only=False)
+
+        # code_path = os.path.join(self.codes_dir, "debug_codes_0002_0.pt")
+        # print(">> loading codes: ", code_path)
+        # self.curr_codes = torch.load(code_path, weights_only=False).reshape(1, -1)
 
 
 def create_code_loaders(
@@ -112,7 +109,7 @@ def create_code_loaders(
         indexes = list(range(len(dset)))
         random.Random(0).shuffle(indexes)
         indexes = indexes[:5000]
-        sample_one = True
+        sample_one = False
         if sample_one:
             indexes = [0]
         if len(dset) > len(indexes):

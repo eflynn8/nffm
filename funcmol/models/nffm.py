@@ -228,7 +228,7 @@ class NFFM(nn.Module):
         if x0.dim() == 1:
             x0 = x0.unsqueeze(0)
         t0 = 0.0
-        t1 = 1.0 - eps
+        t1 = 1.0
         dt = (t1 - t0) / float(num_steps)
 
         traj = [x0.clone()]
