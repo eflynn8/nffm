@@ -7,7 +7,7 @@ defaults:
   - override hydra/job_logging: custom
   - _self_
 
-debug: False
+debug: True
 wandb: True
 seed: 1234
 nf_pretrained_path: exps/neural_field/nf_qm9_20250922_164430_902814
@@ -19,15 +19,17 @@ reload_model_path: null
 # data params
 smooth_sigma: 2.0
 normalize_codes: 1
-on_the_fly: True  # use False if codes are computed offline.
+on_the_fly: False  # use False if codes are computed offline.
 codes_dir: "${nf_pretrained_path}/codes/"
 
 # training params
-num_epochs: 2000
+# num_epochs: 50000
+num_epochs: 5000
 dset:
   # batch_size: 2048
-  batch_size: 512
-sample_every: 5
+  batch_size: 128
+  # batch_size: 1
+sample_every: 10
 decoder:
   code_dim: 1024
 num_augmentations: null
@@ -38,7 +40,16 @@ lr: 1e-4
 use_lr_schedule: 0
 num_warmup_iter: 4000
 wd: 1e-2
-ema_decay: 0.9999
+# ema_decay: 0.9999
+ema_decay: 0.0
+
+# nffm params
+nffm:
+  width: 1024
+  depth: 6
+  time_dim: 256
+  num_freqs: 64
+  dropout: 0.0
 
 # set the running dir
 hydra:

@@ -187,11 +187,11 @@ class Decoder(nn.Module):
         # 2. find peaks (atom coordinates)
         fabric.print(">> Finding peaks")
         for idx, grid in tqdm(enumerate(grids)):
-            if idx == 0:
-                ## Output grids to dx file for debugging
-                time_str = time.strftime("%Y%m%d-%H%M%S")
-                file_paths = tensor_to_dx(grid, f"density_grids/debug_2/fm_qm9_grid_{time_str}")
-                print(f"Density grids are printed at {file_paths}")
+            # if idx == 0:
+            #     ## Output grids to dx file for debugging
+            #     time_str = time.strftime("%Y%m%d-%H%M%S")
+            #     file_paths = tensor_to_dx(grid, f"density_grids/debug_2/fm_qm9_grid_{time_str}")
+            #     print(f"Density grids are printed at {file_paths}")
 
             mol_init = get_atom_coords(grid, rad=config["dset"]["atomic_radius"])
             if mol_init is not None:

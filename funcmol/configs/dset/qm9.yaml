@@ -1,5 +1,6 @@
 dset_name: qm9
 data_dir: dataset/data
+# data_dir: /scr/51113629
 data_aug: True
 grid_dim: 32
 resolution: .25
