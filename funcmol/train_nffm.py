@@ -329,10 +329,6 @@ def train_flow_matcher_endpoint(
 
         ## Do interpolation between x1 and x0
         x_t = (1.0 - t) * x0 + t * x1
-        # x_t = (1.0 - t) * x1 + t * x0
-
-        ## Calculate target velocity
-        # v_star = x1 - x0
 
         ## Predict x1 with model based on xt and t
         x1_hat = model(x_t, t)
@@ -348,6 +344,7 @@ def train_flow_matcher_endpoint(
         optimizer.step()
 
         model_ema.update(model)
+        # model_ema.set(model)
         metrics.update(loss)
 
     if loss < 0.24:
@@ -653,19 +650,19 @@ def sample(
 
     num_samples = 50
     num_steps = 1000
-    eps = 1e-2
+    # eps = 1e-2
     # alpha = 0.9
 
-    t0 = time.time()
-    num_steps = 200
-    fabric.print(f">>Sampling with {num_steps} steps")
-    with torch.no_grad():
-        _ = model.sample(dec=dec_module, num_samples=num_samples, num_steps=num_steps, save_dir=dirname_out, config=config, fabric=fabric, eps=eps)
-    tf = time.time()
-    fabric.print(f">> done sampling (time ellapsed: {(tf - t0):.2f}s")
+    # t0 = time.time()
+    # num_steps = 200
+    # fabric.print(f">>Sampling with {num_steps} steps")
+    # with torch.no_grad():
+    #     _ = model.sample(dec=dec_module, num_samples=num_samples, num_steps=num_steps, save_dir=dirname_out, config=config, fabric=fabric)
+    # tf = time.time()
+    # fabric.print(f">> done sampling (time ellapsed: {(tf - t0):.2f}s")
 
     ## TODO: CHANGE BACK! USING FOR DEBUGGING: Sample method from NFFM to try with x0 as data
-    # width = config["nffm"]["width"]
+    width = config["nffm"]["width"]
 
     # # if not config["on_the_fly"]:  # and fabric.global_rank == 0:
     # #     index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
@@ -689,47 +686,47 @@ def sample(
     
     sample_loss = None
     sample_t = None
-    # loss_per_step = []
-    # endpt_loss_per_step = []
-    # t_vals = []
+    loss_per_step = []
+    endpt_loss_per_step = []
+    t_vals = []
 
-    # if debug_x0 is not None:
-    #     x0 = debug_x0
-    # else:
-    #     x0 = sample_normal(num_samples, width)
-    # # x0 = codes
-    # ## Change out x0 with data and see if samples correctly
-    # x0.to(model.device)
-    # if x0.dim() == 1:
-    #     x0 = x0.unsqueeze(0)
-    # t0 = 0.0
-    # t1 = 1.0
-    # dt = (t1 - t0) / float(num_steps)
+    if debug_x0 is not None:
+        x0 = debug_x0
+    else:
+        x0 = sample_normal(num_samples, width)
+    # x0 = codes
+    ## Change out x0 with data and see if samples correctly
+    x0.to(model.device)
+    if x0.dim() == 1:
+        x0 = x0.unsqueeze(0)
+    t0 = 0.0
+    t1 = 1.0
+    dt = (t1 - t0) / float(num_steps)
 
-    # traj = [x0.detach().cpu()]
-    # times = [0]
-    # x = x0.to(model.device)
+    traj = [x0.detach().cpu()]
+    times = [0]
+    x = x0.to(model.device)
 
     # # noise_code_dist = torch.norm(data - x, p=2)
     # # print(f"Noise and codes dist: {noise_code_dist}")
     # # print(f"debug_t: {debug_t}")
 
-    # for i in range(num_steps):
-    #     t = t0 + i * dt
-    #     t_batch = torch.full((x.shape[0], 1), t, device=model.device)
+    for i in range(num_steps):
+        t = t0 + i * dt
+        t_batch = torch.full((x.shape[0], 1), t, device=model.device)
 
-    #     t_vals.append(t)
-    #     # if debug_t is not None:
-    #     #     print(f"t_batch: {t_batch}")
+        t_vals.append(t)
+        # if debug_t is not None:
+        #     print(f"t_batch: {t_batch}")
 
-    #     ## Predict x1
-    #     # x1_hat = model.forward(x, t_batch)
-    #     x1_hat = model(x, t_batch)
+        ## Predict x1
+        # x1_hat = model.forward(x, t_batch)
+        x1_hat = model(x, t_batch)
 
-    #     # if t == 0:
-    #     #     x_ema = x1_hat
-    #     # else:
-    #     #     x_ema = alpha * x_ema + (1 - alpha) * x1_hat
+        # if t == 0:
+        #     x_ema = x1_hat
+        # else:
+        #     x_ema = alpha * x_ema + (1 - alpha) * x1_hat
 
 
     #     # if debug_t is not None and torch.equal(t_batch, debug_t):
@@ -737,11 +734,11 @@ def sample(
     #     #     loss = torch.square(x1_hat - x1_t).mean()
     #     #     print(f"Loss during sampling with same params: {loss}")
 
-    #     ## Calculate velocity field based on x1
-    #     v = (x1_hat - x) / max(1.0 - float(t), 1e-6)
-    #     # v = (x1_hat - x)
-    #     ## Update x based on velocity
-    #     x = x + dt * v
+        ## Calculate velocity field based on x1
+        v = (x1_hat - x) / max(1.0 - float(t), 1e-6)
+        # v = (x1_hat - x)
+        ## Update x based on velocity
+        x = x + dt * v
 
     #     ## Calculate loss and endpt loss for debug
     #     if debug_x1 is not None:
@@ -772,7 +769,8 @@ def sample(
     # if debug_x1 is not None:
     #     plot_loss_over_sample(loss_per_step, t_vals, epoch)
     #     plot_loss_over_sample(endpt_loss_per_step, t_vals, epoch, loss_type="endpt")
-    # make_molecules(x, dec_module, dirname_out, config, fabric)
+    
+    make_molecules(x, dec_module, dirname_out, config, fabric)
     return sample_loss, sample_t
 
 # def metric_frac_unbound(
