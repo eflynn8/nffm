@@ -7,12 +7,12 @@ defaults:
   - override hydra/job_logging: custom
   - _self_
 
-debug: True
+debug: False
 wandb: True
 seed: 1234
 nf_pretrained_path: exps/neural_field/nf_qm9_20250922_164430_902814
 exp_dir: exps/funcmol
-exp_name: "fm_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
+exp_name: "nffm_swi_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
 dirname: "${exp_dir}/${exp_name}"
 reload_model_path: null
 
@@ -24,7 +24,7 @@ codes_dir: "${nf_pretrained_path}/codes/"
 
 # training params
 # num_epochs: 50000
-num_epochs: 5000
+num_epochs: 50000
 dset:
   # batch_size: 2048
   batch_size: 128
@@ -46,7 +46,7 @@ ema_decay: 0.0
 nffm:
   width: 1024
   # depth: 6
-  depth: 4
+  depth: 6
   time_dim: 256
   num_freqs: 64
   dropout: 0.0

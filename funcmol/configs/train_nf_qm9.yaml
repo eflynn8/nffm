@@ -15,7 +15,7 @@ reload_model_path: null
 n_samples: None
 
 # training params
-n_epochs: 500
+n_epochs: 1000
 eval_every: 5
 use_ema: False
 lr_decay: False

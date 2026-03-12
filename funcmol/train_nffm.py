@@ -18,7 +18,7 @@ from funcmol.models.ema import ModelEma
 from funcmol.utils.utils_base import setup_fabric
 from funcmol.utils.utils_nf import infer_codes_occs_batch, load_neural_field, normalize_code
 from funcmol.utils.sample_metrics import eval_train_samples, eval_unbound_atoms
-from funcmol.utils.debug_tools import plot_codes_umap, plot_loss_over_sample
+from funcmol.utils.debug_tools import plot_codes_umap, plot_loss_over_sample, animate_codes_umap, animate_codes_umap_points_only, animate_codes_pca_points_only
 from funcmol.dataset.dataset_code import create_code_loaders
 from funcmol.dataset.dataset_field import create_field_loaders
 
@@ -54,14 +54,14 @@ def main(config):
 
     if config["on_the_fly"]:
         loader_train = create_field_loaders(config, split="train", fabric=fabric)
-        # loader_val = create_field_loaders(config, split="val", fabric=fabric) if fabric.global_rank == 0 else None
+        loader_val = create_field_loaders(config, split="val", fabric=fabric) if fabric.global_rank == 0 else None
         _, code_stats = compute_codes(
             loader_train, enc, config_nf, "train", fabric, config["normalize_codes"],
             field_maker=field_maker, code_stats=None
         )
     else:
         loader_train = create_code_loaders(config, split="train", fabric=fabric)
-        # loader_val = create_code_loaders(config, split="val", fabric=fabric) if fabric.global_rank == 0 else None
+        loader_val = create_code_loaders(config, split="val", fabric=fabric) if fabric.global_rank == 0 else None
         code_stats = compute_code_stats_offline(loader_train, "train", fabric, config["normalize_codes"])
     dec_module.set_code_stats(code_stats)
 
@@ -145,22 +145,23 @@ def main(config):
         # eval
         ## TODO: Fix that val_flow_matcher_endpoint doesn't work
         val_loss = None
-        do_val = False
-        # if (epoch + 1) % 5 == 0 and do_val:
-        #     with fabric.rank_zero_first():
-        #         if fabric.global_rank == 0:
-        #             val_loss = val_flow_matcher_endpoint(
-        #                 loader_val,
-        #                 enc,
-        #                 dec_module,
-        #                 nffm_ema,
-        #                 criterion,
-        #                 metrics_val,
-        #                 config,
-        #                 field_maker=field_maker
-        #             )
-        #             if val_loss < best_res:
-        #                 best_res = val_loss
+        do_val = True
+        ## TODO: reduce val to every 5 again
+        if (epoch + 1) % 1 == 0 and do_val:
+            with fabric.rank_zero_first():
+                if fabric.global_rank == 0:
+                    val_loss = val_flow_matcher_endpoint(
+                        loader_val,
+                        enc,
+                        dec_module,
+                        nffm_ema,
+                        criterion,
+                        metrics_val,
+                        config,
+                        field_maker=field_maker
+                    )
+                    if val_loss < best_res:
+                        best_res = val_loss
 
         # sample and save
         avg_frac_unbound = None
@@ -232,9 +233,7 @@ def train_flow_matcher(
     latent_dim = config["decoder"]["code_dim"]
 
     if not config["on_the_fly"]:  # and fabric.global_rank == 0:
-        # index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
-        ## TODO: Change back
-        index = 0
+        index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
         loader.dataset.load_codes(index)
 
     for batch in loader:
@@ -303,8 +302,6 @@ def train_flow_matcher_endpoint(
 
     if not config["on_the_fly"]:  # and fabric.global_rank == 0:
         index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
-        ## TODO: Change back
-        # index = 0
         loader.dataset.load_codes(index)
 
     for batch in loader:
@@ -562,9 +559,6 @@ def val_flow_matcher_endpoint(
         ## Do interpolation between x1 and x0
         x_t = (1.0 - t) * x0 + t * x1
 
-        ## Calculate target velocity
-        # v_star = x1 - x0
-
         ## Predict x1 with model
         x1_hat = model(x_t, t)
 
@@ -649,8 +643,8 @@ def sample(
     os.makedirs(dirname_out, exist_ok=True)
 
     num_samples = 50
-    num_steps = 1000
-    # eps = 1e-2
+    num_steps = 250
+    eps = 1e-4
     # alpha = 0.9
 
     # t0 = time.time()
@@ -664,25 +658,25 @@ def sample(
     ## TODO: CHANGE BACK! USING FOR DEBUGGING: Sample method from NFFM to try with x0 as data
     width = config["nffm"]["width"]
 
-    # # if not config["on_the_fly"]:  # and fabric.global_rank == 0:
-    # #     index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
-    # #     loader.dataset.load_codes(index)
-    # # else:
-    # #     with torch.no_grad():
-    # #         codes, _ = infer_codes_occs_batch(
-    # #             batch, enc, config, to_cpu=False, field_maker=field_maker,
-    # #             code_stats=dec_module.code_stats if config["normalize_codes"] else None
-    # #         )
-    # #     batches = []
-    # #     for batch in loader:
-    # #         codes = normalize_code(batch, dec_module.code_stats)
-    # #         batches.append(codes)
+    # if not config["on_the_fly"]:  # and fabric.global_rank == 0:
+    #     index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
+    #     loader.dataset.load_codes(index)
+    # else:
+    #     with torch.no_grad():
+    #         codes, _ = infer_codes_occs_batch(
+    #             batch, enc, config, to_cpu=False, field_maker=field_maker,
+    #             code_stats=dec_module.code_stats if config["normalize_codes"] else None
+    #         )
+    #     batches = []
+    #     for batch in loader:
+    #         codes = normalize_code(batch, dec_module.code_stats)
+    #         batches.append(codes)
     
-    # # codes_np = codes.detach().cpu().numpy()
-    # # codes_stack = torch.stack(batches)
-    # # avg_codes_dist = torch.cdist(codes_stack, codes_stack).sum() / (len(codes_stack) * (len(codes_stack) - 1))
-    # # print(f"Avg code dist for batches: {avg_codes_dist}")
-    # # data = codes
+    # codes_np = codes.detach().cpu().numpy()
+    # codes_stack = torch.stack(batches)
+    # avg_codes_dist = torch.cdist(codes_stack, codes_stack).sum() / (len(codes_stack) * (len(codes_stack) - 1))
+    # print(f"Avg code dist for batches: {avg_codes_dist}")
+    # data = codes
     
     sample_loss = None
     sample_t = None
@@ -712,6 +706,7 @@ def sample(
     # # print(f"debug_t: {debug_t}")
 
     for i in range(num_steps):
+        # print(f"Step {i}")
         t = t0 + i * dt
         t_batch = torch.full((x.shape[0], 1), t, device=model.device)
 
@@ -720,7 +715,6 @@ def sample(
         #     print(f"t_batch: {t_batch}")
 
         ## Predict x1
-        # x1_hat = model.forward(x, t_batch)
         x1_hat = model(x, t_batch)
 
         # if t == 0:
@@ -735,7 +729,7 @@ def sample(
     #     #     print(f"Loss during sampling with same params: {loss}")
 
         ## Calculate velocity field based on x1
-        v = (x1_hat - x) / max(1.0 - float(t), 1e-6)
+        v = (x1_hat - x) / max(1.0 - float(t), eps)
         # v = (x1_hat - x)
         ## Update x based on velocity
         x = x + dt * v
@@ -754,17 +748,18 @@ def sample(
     #         sample_loss = loss
     #         sample_t = t
 
-    #     if i % 50 == 0 or i == num_steps-1:
-    #         traj.append(x.detach().cpu())
-    #         times.append(t)
+        # if i % 50 == 0 or i == num_steps-1:
+        # traj.append(x.detach().cpu())
+        # times.append(t)
     
-    # # samples_np = x.detach().cpu().numpy()
+    samples_np = x.detach().cpu().numpy()
     
-    # # print(f"Sampled X: {x}")
-    # # sample_code_dist = torch.norm(data - x, p=2)
-    # # print(f"Sample and codes dist: {sample_code_dist}")
+    # print(f"Sampled X: {x}")
+    # sample_code_dist = torch.norm(data - x, p=2)
+    # print(f"Sample and codes dist: {sample_code_dist}")
 
-    # # plot_codes_umap(codes_np, samples_np)
+    # plot_codes_umap(codes_np, samples_np, traj=traj, times=times, filename=f"debug_plots/UMAP_eps_{eps}_traj_E_{epoch}.png")
+    # animate_codes_pca_points_only(codes_np, samples_np, traj=traj, times=times, stride=50, filename=f"PCA_traj_E_{epoch}.mp4")
     
     # if debug_x1 is not None:
     #     plot_loss_over_sample(loss_per_step, t_vals, epoch)
@@ -772,11 +767,6 @@ def sample(
     
     make_molecules(x, dec_module, dirname_out, config, fabric)
     return sample_loss, sample_t
-
-# def metric_frac_unbound(
-    
-# ):
-#     return None
 
 
 def sample_denoiser(

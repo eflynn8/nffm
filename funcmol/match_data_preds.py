@@ -105,7 +105,7 @@ def write_aligned_sdfs(
 
 if __name__ == "__main__":
     # exp_dir = "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/funcmol/fm_qm9_20251125_170314_633204/samples"
-    exp_dir = "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/funcmol/fm_qm9_20251209_122712_025890/samples"
+    exp_dir = "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/funcmol/fm_qm9_20260219_134938_803443/samples"
     pred_sdf = f"{exp_dir}/molecules_obabel_pred.sdf"
     data_sdf = f"{exp_dir}/molecules_obabel_data.sdf"
 
