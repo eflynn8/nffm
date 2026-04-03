@@ -15,7 +15,7 @@ reload_model_path: "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/neural_fie
 n_samples: None
 
 # training params
-n_epochs: 500
+n_epochs: 20
 eval_every: 5
 use_ema: False
 lr_decay: False

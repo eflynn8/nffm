@@ -11,7 +11,7 @@ from funcmol.models.funcmol import create_funcmol
 from funcmol.models.nffm import create_nffm, sample_data, sample_normal, sample_time, make_molecules
 from funcmol.utils.utils_fm import (
     add_noise_to_code, load_checkpoint_fm, log_metrics,
-    compute_code_stats_offline, compute_codes
+    compute_code_stats_offline, compute_codes, compute_ot_perm, compute_ot_fast
 )
 from funcmol.models.adamw import AdamW
 from funcmol.models.ema import ModelEma
@@ -104,29 +104,10 @@ def main(config):
 
         do_sample = False
         if (epoch + 1) % 10 == 0:
-            do_sample = True
-        
-        # debug_x0 = None
-        # debug_x1 = None
-        # debug_t = None
+            do_sample = False
 
         # train
-        # train_loss, acc_iter = train_flow_matcher(
-        #     loader_train,
-        #     enc,
-        #     dec_module,
-        #     nffm,
-        #     criterion,
-        #     optimizer,
-        #     metrics,
-        #     config,
-        #     do_sample,
-        #     nffm_ema,
-        #     acc_iter,
-        #     fabric,
-        #     field_maker=field_maker
-        # )
-        train_loss, acc_iter, debug_x0, debug_x1, debug_t, t0_loss = train_flow_matcher_endpoint(
+        train_loss, acc_iter = train_flow_matcher_endpoint(
             loader_train,
             enc,
             dec_module,
@@ -143,11 +124,9 @@ def main(config):
         )
 
         # eval
-        ## TODO: Fix that val_flow_matcher_endpoint doesn't work
         val_loss = None
         do_val = True
-        ## TODO: reduce val to every 5 again
-        if (epoch + 1) % 1 == 0 and do_val:
+        if (epoch + 1) % 5 == 0 and do_val:
             with fabric.rank_zero_first():
                 if fabric.global_rank == 0:
                     val_loss = val_flow_matcher_endpoint(
@@ -172,7 +151,7 @@ def main(config):
                 if fabric.global_rank == 0:
                     # try:
                     ## TODO: Remove loader from signature
-                    sample_loss, sample_t = sample(nffm,loader_train, dec_module, config, fabric, debug_x0, debug_x1, debug_t, epoch)
+                    sample_loss, sample_t = sample(nffm,loader_train, dec_module, config, fabric, epoch)
                     avg_frac_unbound = eval_unbound_atoms(os.path.join(config["dirname"], "samples"))
                         # sample(nffm, dec_module, config, fabric)
                     # except Exception as e:
@@ -206,8 +185,7 @@ def main(config):
                 "val_loss": val_loss,
                 "avg_frac_unbound": avg_frac_unbound,
                 "sample_loss": sample_loss,
-                "sample_t": sample_t,
-                "t0_loss": t0_loss
+                "sample_t": sample_t
             })
 
 def train_flow_matcher(
@@ -298,7 +276,6 @@ def train_flow_matcher_endpoint(
     batch_size = config["dset"]["batch_size"]
     latent_dim = config["decoder"]["code_dim"]
 
-    debug_x0, debug_x1, debug_t = None, None, None
 
     if not config["on_the_fly"]:  # and fabric.global_rank == 0:
         index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
@@ -320,6 +297,14 @@ def train_flow_matcher_endpoint(
         # x1 = codes.unsqueeze(0)
         x1 = codes
         x0 = sample_normal(batch_size, latent_dim).to(model.device)
+
+        ## Minibatch OT
+        # use_ot = torch.rand(1).item() < 0.5  # DEBUG: 50% OT, 50% random, testing if OT helps
+        # use_ot = False
+        # if use_ot:
+        #     perm = compute_ot_fast(x0, x1)
+        #     x0 = x0[perm]
+
         t = sample_time(batch_size).to(model.device)
         ## TODO: Change back, for debugging, making all ts the same
         # t = torch.full((batch_size, 1), 0.0000, device=model.device)
@@ -335,19 +320,12 @@ def train_flow_matcher_endpoint(
         loss = torch.square(x1_hat - x1).mean()
 
         ## Update model and optimizer
-
         optimizer.zero_grad()
         fabric.backward(loss)
         optimizer.step()
 
         model_ema.update(model)
-        # model_ema.set(model)
         metrics.update(loss)
-
-    if loss < 0.24:
-        debug_x1 = x1
-        debug_x0 = x0
-        debug_t = t
         
     if do_sample:
         ## TODO: Put back try/except
@@ -359,13 +337,13 @@ def train_flow_matcher_endpoint(
         make_molecules(x1, dec_module, dirname_out, config, fabric, fname="molecules_obabel_data.sdf")
         make_molecules(x1_hat, dec_module, dirname_out, config, fabric, fname="molecules_obabel_pred.sdf")
     
-    with torch.no_grad():
-        fabric.print(">>Predict x1 for t=0 starting from x0 in train")
-        t = torch.full((batch_size, 1), 0.0000, device=model.device)
-        x_t = (1.0 - t) * x0 + t * x1
+    # with torch.no_grad():
+    #     fabric.print(">>Predict x1 for t=0 starting from x0 in train")
+    #     t = torch.full((batch_size, 1), 0.0000, device=model.device)
+    #     x_t = (1.0 - t) * x0 + t * x1
 
-        x1_hat = model(x_t, t)
-        t0_loss = torch.square(x1_hat - x1).mean()
+    #     x1_hat = model(x_t, t)
+    #     t0_loss = torch.square(x1_hat - x1).mean()
 
         # fabric.print(">>Evaluating predictions vs data")
         # eval_train_samples(dirname_out)
@@ -379,7 +357,7 @@ def train_flow_matcher_endpoint(
     #     #     fabric.print(f"Error during sampling at training: {e}")
     #         # sys.exit(1)
     
-    return metrics.compute().item(), acc_iter, debug_x0, debug_x1, debug_t, t0_loss
+    return metrics.compute().item(), acc_iter
 
 def train_denoiser(
     loader: torch.utils.data.DataLoader,
@@ -618,9 +596,6 @@ def sample(
     dec_module: torch.nn.Module,
     config: dict,
     fabric: object,
-    debug_x0 = None,
-    debug_x1 = None,
-    debug_t = None,
     epoch = 0
 ) -> None:
     """
@@ -684,10 +659,7 @@ def sample(
     endpt_loss_per_step = []
     t_vals = []
 
-    if debug_x0 is not None:
-        x0 = debug_x0
-    else:
-        x0 = sample_normal(num_samples, width)
+    x0 = sample_normal(num_samples, width)
     # x0 = codes
     ## Change out x0 with data and see if samples correctly
     x0.to(model.device)

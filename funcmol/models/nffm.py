@@ -325,6 +325,9 @@ def sample_normal(batch_size, latent_dim):
     return torch.randn(batch_size, latent_dim)
 
 def sample_time(batch_size, eps=1e-4):
-    t = torch.rand(batch_size, 1)
+    t = torch.distributions.Beta(2.0, 2.0).sample((batch_size, 1))
     return t.clamp(eps, 1 - eps)
 
+def sample_time_uniform(batch_size, eps=1e-4):
+    t = torch.rand(batch_size, 1)
+    return t.clamp(eps, 1 - eps)
