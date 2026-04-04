@@ -28,7 +28,7 @@ num_epochs: 50000
 dset:
   # batch_size: 2048
   batch_size: 1024
-sample_every: 4
+sample_every: 10
 decoder:
   code_dim: 1024
 num_augmentations: null
@@ -50,6 +50,7 @@ nffm:
   time_dim: 256
   num_freqs: 64
   dropout: 0.2
+  use_ot: True
 
 # set the running dir
 hydra:

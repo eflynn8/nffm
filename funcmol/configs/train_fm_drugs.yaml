@@ -24,10 +24,10 @@ codes_dir: "${nf_pretrained_path}/codes/"
 num_augmentations: null
 
 # training params
-num_epochs: 50000
+num_epochs: 5000
 dset:
-  batch_size: 1024
-sample_every: 1
+  batch_size: 512
+sample_every: 10
 encoder:
   smaller: True
 
@@ -45,6 +45,7 @@ nffm:
   time_dim: 256
   num_freqs: 64
   dropout: 0.2
+  use_ot: False
 
 # set the running dir
 hydra:

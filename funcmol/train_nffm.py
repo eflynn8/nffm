@@ -300,10 +300,10 @@ def train_flow_matcher_endpoint(
 
         ## Minibatch OT
         # use_ot = torch.rand(1).item() < 0.5  # DEBUG: 50% OT, 50% random, testing if OT helps
-        # use_ot = False
-        # if use_ot:
-        #     perm = compute_ot_fast(x0, x1)
-        #     x0 = x0[perm]
+        if config["nffm"]["use_ot"]:
+            print(">>Compute OT path")
+            perm = compute_ot_fast(x0, x1)
+            x0 = x0[perm]
 
         t = sample_time(batch_size).to(model.device)
         ## TODO: Change back, for debugging, making all ts the same
