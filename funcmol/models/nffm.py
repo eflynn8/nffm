@@ -1,4 +1,5 @@
 from funcmol.utils.utils_base import save_xyz, convert_xyzs_to_sdf
+from funcmol.models.nffm_transformer import AdaLN, AdaLNTransformerBlock, NFFMTransformer
 import torch
 import torch.nn as nn
 from torchdiffeq import odeint
@@ -36,7 +37,7 @@ def create_nffm(config: dict, fabric: object):
     return model
 
 class SwiGluResBlock(nn.Module):
-    """Alternative to current res block to add more nonlinearity"""
+    """Fancy version of MLPRes architecture"""
     def __init__(
             self,
             hidden: int,
@@ -106,24 +107,9 @@ class NFFM(nn.Module):
         self.time_dim = time_dim
         self.num_freqs = num_freqs
         self.dropout = dropout
+        self.arch = config["nffm"].get("arch", "mlpres")
 
         expand_dim = int(hidden * self.expand_mul)
-
-        # ## basic time encoder
-        # self.time_mlp = nn.Sequential(
-        #     nn.Linear(1, time_dim),
-        #     nn.SiLU(),
-        #     nn.Linear(time_dim, time_dim),
-        #     nn.SiLU(),
-        # )
-        # ## basic flow matcher
-        # self.flow_matcher = nn.Sequential(
-        #     nn.Linear(x_dim + time_dim, hidden),
-        #     nn.SiLU(),
-        #     nn.Linear(hidden, hidden),
-        #     nn.SiLU(),
-        #     nn.Linear(hidden, x_dim)  # outputs velocity in R^d
-        # )
 
         ## Fourier time embedding
         freqs = torch.arange(num_freqs, dtype=torch.float32)
@@ -137,18 +123,41 @@ class NFFM(nn.Module):
             nn.SiLU(),
         )
 
-        ## Set up input and output projections for SwiGLUResBlocks
-        self.input_proj = nn.Linear(x_dim, hidden)
-        self.output_norm = nn.LayerNorm(hidden)
-        self.output_proj = nn.Linear(hidden, x_dim)
-        nn.init.zeros_(self.output_proj.weight)
-        nn.init.zeros_(self.output_proj.bias)
+        if self.arch == "transformer":
+            patch_dim = config["nffm"].get("patch_dim", 64)
+            num_heads = config["nffm"].get("num_heads", 8)
+            assert x_dim % patch_dim == 0, "x_dim must be divisible by patch_dim"
 
-        ## Residual blocks
-        self.blocks = nn.ModuleList([
-            SwiGluResBlock(hidden, expand_dim, time_dim, dropout)
-            for _ in range(depth)
-        ])
+            self.patch_dim = patch_dim
+            self.num_tokens = x_dim // patch_dim
+
+            self.input_proj = nn.Linear(patch_dim, hidden)
+            self.pos_embed = nn.Parameter(
+                torch.randn(1, self.num_tokens, hidden) * 0.02
+            )
+            self.output_norm = AdaLN(hidden, time_dim)
+            self.output_proj = nn.Linear(hidden, patch_dim)
+            nn.init.zeros_(self.output_proj.weight)
+            nn.init.zeros_(self.output_proj.bias)
+
+            self.blocks = nn.ModuleList([
+                AdaLNTransformerBlock(hidden, num_heads, time_dim, self.expand_mul, dropout)
+                for _ in range(depth)
+            ])
+        
+        else:
+            ## Set up input and output projections for SwiGLUResBlocks
+            self.input_proj = nn.Linear(x_dim, hidden)
+            self.output_norm = nn.LayerNorm(hidden)
+            self.output_proj = nn.Linear(hidden, x_dim)
+            nn.init.zeros_(self.output_proj.weight)
+            nn.init.zeros_(self.output_proj.bias)
+
+            ## Residual blocks
+            self.blocks = nn.ModuleList([
+                SwiGluResBlock(hidden, expand_dim, time_dim, dropout)
+                for _ in range(depth)
+            ])
         
     ## Time embedding helper
     def _time_embed(self, t: torch.Tensor) -> torch.Tensor:
@@ -160,19 +169,36 @@ class NFFM(nn.Module):
         return self.time_mlp(fourier_vec)
 
     def forward(self, x_t: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        B = x_t.shape[0]
+
         if t.dim() == 1:
             t = t.unsqueeze(-1)
         if t.size(0) != x_t.size(0):
             t = t.expand(x_t.size(0), 1)
 
         t_embed = self._time_embed(t)
-        h = self.input_proj(x_t)
+        
+        if self.arch == "transformer":
+            # Patchify: [B, x_dim] -> [B, num_tokens, patch_dim] -> [B, num_tokens, hidden]
+            h = x_t.view(B, self.num_tokens, self.patch_dim)
+            h = self.input_proj(h) + self.pos_embed
 
-        for block in self.blocks:
-            h = block(h, t_embed)
+            for block in self.blocks:
+                h = block(h, t_embed)
 
-        h = self.output_norm(h)
-        return self.output_proj(h)
+            # Unpatchify: [B, num_tokens, hidden] -> [B, num_tokens, patch_dim] -> [B, x_dim]
+            h = self.output_norm(h, t_embed)
+            h = self.output_proj(h)
+            return h.reshape(B, self.x_dim)
+        else:
+            ## SwiGluRes architecture
+            h = self.input_proj(x_t)
+
+            for block in self.blocks:
+                h = block(h, t_embed)
+
+            h = self.output_norm(h)
+            return self.output_proj(h)
 
     ## forward for simple time embedding and flow matcher
     def old_forward(self, x_t, t):
@@ -252,10 +278,10 @@ class NFFM(nn.Module):
         self.eval()
         
         code_dim = int(config["decoder"]["code_dim"])
-        width = config["nffm"]["width"]
+        # width = config["nffm"]["width"]
+        width = int(config["decoder"]["code_dim"])
         
         x0 = sample_normal(num_samples, width)
-        ## Change out x0 with data and see if samples correctly
         x0.to(self.device)
         if x0.dim() == 1:
             x0 = x0.unsqueeze(0)

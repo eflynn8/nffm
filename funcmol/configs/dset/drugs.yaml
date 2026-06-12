@@ -9,7 +9,8 @@ n_channels: 8
 n_points: 4_000
 subsampling_ratio: 4
 
-num_workers: 2
+num_workers: 4
+# num_workers: 0
 batch_size: 48
 lr_enc: 1e-4
 lr_dec: 5e-4

@@ -10,9 +10,9 @@ defaults:
 debug: False
 wandb: True
 seed: 1234
-nf_pretrained_path: exps/neural_field/nf_drugs_20251021_125710_827176
+nf_pretrained_path: exps/neural_field/nf_drugs_20260330_164143_443508
 exp_dir: exps/funcmol
-exp_name: "nffm_swi_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
+exp_name: "fm_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
 dirname: "${exp_dir}/${exp_name}"
 reload_model_path: null
 
@@ -26,26 +26,17 @@ num_augmentations: null
 # training params
 num_epochs: 5000
 dset:
-  batch_size: 512
-sample_every: 10
+  batch_size: 128
+sample_every: 100
 encoder:
   smaller: True
 
 # optim params
 lr: 1e-3
 use_lr_schedule: 1
-num_warmup_iter: 4000
+num_warmup_iter: 2000
 wd: 1e-2
 ema_decay: 0.9999
-
-# nffm params
-nffm:
-  width: 2048
-  depth: 4
-  time_dim: 256
-  num_freqs: 64
-  dropout: 0.2
-  use_ot: False
 
 # set the running dir
 hydra:

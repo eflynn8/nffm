@@ -28,11 +28,15 @@ def main(config):
     with torch.no_grad():
         funcmol = create_funcmol(config, fabric)
         funcmol, code_stats = load_checkpoint_fm(funcmol, config["fm_pretrained_path"], fabric=fabric)
+        print(">> Loaded model")
         funcmol = fabric.setup_module(funcmol)
 
+        print(">>About to load nf model")
         nf_checkpoint = fabric.load(os.path.join(config["nf_pretrained_path"], "model.pt"))
+        print(">>model.load nf checkpoint")
         config_nf = nf_checkpoint["config"]
         _, dec = load_neural_field(nf_checkpoint, fabric, config=config_nf)
+        print(">> loaded decoder")
         dec_module = dec.module if hasattr(dec, "module") else dec
         dec_module.set_code_stats(code_stats)
 

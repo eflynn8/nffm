@@ -354,6 +354,7 @@ def create_field_loaders(
         shuffle=True if split == "train" else False,
         pin_memory=True,
         drop_last=True,
+        persistent_workers=True
     )
     fabric.print(f">> {split} set size: {len(dset)}")
 

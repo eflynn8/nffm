@@ -10,9 +10,9 @@ defaults:
 debug: False
 wandb: True
 seed: 1234
-nf_pretrained_path: exps/neural_field/nf_qm9_20260330_frozen
+nf_pretrained_path: exps/neural_field/nf_qm9_20260330_151133_764727
 exp_dir: exps/funcmol
-exp_name: "nffm_swi_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
+exp_name: "og_fm_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
 dirname: "${exp_dir}/${exp_name}"
 reload_model_path: null
 
@@ -24,33 +24,21 @@ codes_dir: "${nf_pretrained_path}/codes/"
 
 # training params
 # num_epochs: 50000
-num_epochs: 50000
+num_epochs: 2000
 dset:
-  # batch_size: 2048
-  batch_size: 1024
+  batch_size: 512
 sample_every: 10
 decoder:
   code_dim: 1024
 num_augmentations: null
 
 # optim params
-lr: 3e-4
-# lr: 1e-4
+lr: 1e-3
 use_lr_schedule: 0
 num_warmup_iter: 4000
 wd: 1e-2
-# ema_decay: 0.9999
-ema_decay: 0.0
-
-# nffm params
-nffm:
-  width: 1024
-  # depth: 6
-  depth: 4
-  time_dim: 256
-  num_freqs: 64
-  dropout: 0.2
-  use_ot: True
+ema_decay: 0.9999
+# ema_decay: 0.0
 
 # set the running dir
 hydra:

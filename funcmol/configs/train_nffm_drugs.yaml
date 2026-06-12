@@ -1,0 +1,68 @@
+defaults:
+  - dset: drugs
+  - encoder: cnn
+  - decoder: decoder_global
+  - denoiser: mlp_1.9B
+  - wjs: wjs_training
+  - override hydra/job_logging: custom
+  - _self_
+
+debug: False
+wandb: True
+seed: 1234
+nf_pretrained_path: exps/neural_field/nf_drugs_20260330_164143_443508
+exp_dir: exps/funcmol
+exp_name: "nffm_${nffm.arch}_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
+dirname: "${exp_dir}/${exp_name}"
+reload_model_path: null
+# reload_model_path: exps/funcmol/nffm_swi_drugs_20260406_200104_665975
+
+# data params
+smooth_sigma: 1.
+normalize_codes: 1
+on_the_fly: True  # use False if codes are computed offline.
+codes_dir: "${nf_pretrained_path}/codes/"
+num_augmentations: null
+
+# training params
+num_epochs: 5000
+dset:
+  batch_size: 256
+sample_every: 50
+save_every: 5
+encoder:
+  smaller: True
+
+# optim params
+lr: 3e-4
+use_lr_schedule: 1
+num_warmup_iter: 4000
+wd: 1e-2
+ema_decay: 0
+
+# sample params
+num_samples: 20
+num_steps: 200
+
+# nffm params
+nffm:
+  width: 2048
+  depth: 8
+  time_dim: 256
+  num_freqs: 64
+  dropout: 0.2
+  use_ot: False
+  arch: "transformer"
+  patch_dim: 32
+  num_heads: 8
+
+# set the running dir
+hydra:
+  run:
+    dir: ./${dirname}
+  job:
+    config:
+      override_dirname:
+        kv_sep: ""
+        item_sep: "_"
+        exclude_keys: ["exp_dir"]
