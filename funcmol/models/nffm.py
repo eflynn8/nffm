@@ -1,4 +1,5 @@
 from funcmol.utils.utils_base import save_xyz, convert_xyzs_to_sdf
+from funcmol.models.nffm_transformer import AdaLN, AdaLNTransformerBlock, NFFMTransformer
 import torch
 import torch.nn as nn
 from torchdiffeq import odeint
@@ -25,11 +26,6 @@ def create_nffm(config: dict, fabric: object):
     time_dim = config["nffm"]["time_dim"]
     num_freqs = config["nffm"]["num_freqs"]
     dropout = config["nffm"]["dropout"]
-    # hidden_dim = 1024
-    # depth = 4
-    # time_dim = 256
-    # num_freqs = 64
-    # dropout = 0.1
     model = NFFM(x_dim, hidden_dim, depth, time_dim, num_freqs, dropout, config, fabric=fabric)
 
     # n params
@@ -39,6 +35,55 @@ def create_nffm(config: dict, fabric: object):
     model = torch.compile(model)
 
     return model
+
+class SwiGluResBlock(nn.Module):
+    """Fancy version of MLPRes architecture"""
+    def __init__(
+            self,
+            hidden: int,
+            expand_dim: int,
+            time_dim: int,
+            dropout: float = 0.0
+    ):
+        super().__init__()
+        self.norm = nn.LayerNorm(hidden)
+
+        ## FiLM: create single projection and initialize to zeros
+        self.film_proj = nn.Linear(time_dim, 2 * hidden)
+        nn.init.zeros_(self.film_proj.weight)
+        nn.init.zeros_(self.film_proj.bias)
+
+        ## SwiGLU: up-project 2 * expand_dim, gate half with SiLU then down
+        self.up_proj = nn.Linear(hidden, 2 * expand_dim)
+        self.down_proj = nn.Linear(expand_dim, hidden)
+        self.dropout = nn.Dropout(dropout)
+
+        ## Initialize the down projection to all 0s
+        nn.init.zeros_(self.down_proj.weight)
+        nn.init.zeros_(self.down_proj.bias)
+    
+    def forward(self, h, t_embed):
+        residual = h
+
+        ## pre-norm
+        y = self.norm(h)
+
+        ## FiLM conditioning
+        film = self.film_proj(t_embed)
+        gamma, beta = film.chunk(2, dim=-1)
+        y = y * (1.0 + gamma) + beta
+
+        ## SwiGLU
+        # [B, 2 * expand_dim]
+        gate_inp = self.up_proj(y)
+        # [B, expand_dim]
+        gate, inp = gate_inp.chunk(2, dim=-1)
+        y = F.silu(gate) * inp
+
+        y = self.dropout(y)
+        y = self.down_proj(y)
+
+        return residual + y
 
 class NFFM(nn.Module):
     def __init__(
@@ -56,50 +101,63 @@ class NFFM(nn.Module):
         self.device = fabric.device
         self.x_dim = x_dim
         self.hidden = hidden
+        ## TODO: Change to add this to config and init with this
+        self.expand_mul = 2.67
         self.depth = depth
         self.time_dim = time_dim
         self.num_freqs = num_freqs
         self.dropout = dropout
+        self.arch = config["nffm"].get("arch", "mlpres")
 
-        ## basic time encoder
-        self.time_mlp = nn.Sequential(
-            nn.Linear(1, time_dim),
-            nn.SiLU(),
-            nn.Linear(time_dim, time_dim),
-            nn.SiLU(),
-        )
-        ## basic flow matcher
-        self.flow_matcher = nn.Sequential(
-            nn.Linear(x_dim + time_dim, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, hidden),
-            nn.SiLU(),
-            nn.Linear(hidden, x_dim)  # outputs velocity in R^d
-        )
+        expand_dim = int(hidden * self.expand_mul)
 
         ## Fourier time embedding
         freqs = torch.arange(num_freqs, dtype=torch.float32)
         self.register_buffer("freqs", (2.0 ** freqs) * math.pi)
-        self.time_proj_1 = nn.Linear(2 * num_freqs, time_dim)
-        self.time_proj_2 = nn.Linear(time_dim, time_dim)
+        # self.time_proj_1 = nn.Linear(2 * num_freqs, time_dim)
+        # self.time_proj_2 = nn.Linear(time_dim, time_dim)
+        self.time_mlp = nn.Sequential(
+            nn.Linear(2 * num_freqs, time_dim),
+            nn.SiLU(),
+            nn.Linear(time_dim, time_dim),
+            nn.SiLU(),
+        )
 
-        ## Set up input and output layers for MLPRes
-        self.input = nn.Linear(x_dim, hidden)
-        self.output = nn.Linear(hidden, x_dim)
-        nn.init.zeros_(self.output.weight)
-        nn.init.zeros_(self.output.bias)
+        if self.arch == "transformer":
+            patch_dim = config["nffm"].get("patch_dim", 64)
+            num_heads = config["nffm"].get("num_heads", 8)
+            assert x_dim % patch_dim == 0, "x_dim must be divisible by patch_dim"
 
-        ## Residual blocks with FiLM
-        self.norm1s = nn.ModuleList([nn.LayerNorm(self.hidden) for _ in range(self.depth)])
-        self.fc1s = nn.ModuleList([nn.Linear(self.hidden, self.hidden) for _ in range(self.depth)])
-        self.gammas = nn.ModuleList([nn.Linear(self.time_dim, self.hidden) for _ in range(self.depth)])
-        self.betas = nn.ModuleList([nn.Linear(self.time_dim, self.hidden) for _ in range(depth)])
-        self.fc2s = nn.ModuleList([nn.Linear(self.hidden, self.hidden) for _ in range(self.depth)])
-        self.dropouts = nn.ModuleList([nn.Dropout(self.dropout) for _ in range(self.depth)])
+            self.patch_dim = patch_dim
+            self.num_tokens = x_dim // patch_dim
 
-        for fc2 in self.fc2s:
-            nn.init.zeros_(fc2.weight)
-            nn.init.zeros_(fc2.bias)
+            self.input_proj = nn.Linear(patch_dim, hidden)
+            self.pos_embed = nn.Parameter(
+                torch.randn(1, self.num_tokens, hidden) * 0.02
+            )
+            self.output_norm = AdaLN(hidden, time_dim)
+            self.output_proj = nn.Linear(hidden, patch_dim)
+            nn.init.zeros_(self.output_proj.weight)
+            nn.init.zeros_(self.output_proj.bias)
+
+            self.blocks = nn.ModuleList([
+                AdaLNTransformerBlock(hidden, num_heads, time_dim, self.expand_mul, dropout)
+                for _ in range(depth)
+            ])
+        
+        else:
+            ## Set up input and output projections for SwiGLUResBlocks
+            self.input_proj = nn.Linear(x_dim, hidden)
+            self.output_norm = nn.LayerNorm(hidden)
+            self.output_proj = nn.Linear(hidden, x_dim)
+            nn.init.zeros_(self.output_proj.weight)
+            nn.init.zeros_(self.output_proj.bias)
+
+            ## Residual blocks
+            self.blocks = nn.ModuleList([
+                SwiGluResBlock(hidden, expand_dim, time_dim, dropout)
+                for _ in range(depth)
+            ])
         
     ## Time embedding helper
     def _time_embed(self, t: torch.Tensor) -> torch.Tensor:
@@ -108,39 +166,39 @@ class NFFM(nn.Module):
             t = t.unsqueeze(-1)
         ang = t * self.freqs  # [B, F]
         fourier_vec = torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1)
-        h = F.silu(self.time_proj_1(fourier_vec))
-        h = F.silu(self.time_proj_2(h))
-        return h
+        return self.time_mlp(fourier_vec)
 
     def forward(self, x_t: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        """
-        x_t: [B, x_dim]
-        t  : [B, 1] (or [B])
-        returns: velocity [B, x_dim]
-        """
+        B = x_t.shape[0]
+
         if t.dim() == 1:
             t = t.unsqueeze(-1)
         if t.size(0) != x_t.size(0):
             t = t.expand(x_t.size(0), 1)
 
         t_embed = self._time_embed(t)
-        x_inp = self.input(x_t)
-        h = F.relu(x_inp)
+        
+        if self.arch == "transformer":
+            # Patchify: [B, x_dim] -> [B, num_tokens, patch_dim] -> [B, num_tokens, hidden]
+            h = x_t.view(B, self.num_tokens, self.patch_dim)
+            h = self.input_proj(h) + self.pos_embed
 
-        ## Pass through variable depth MLPRes + FiLM
-        # Norm -> Linear -> FiLM -> Act -> Drop -> Linear -> Residual
-        for i in range(self.depth):
-            y = self.norm1s[i](h)
-            y = self.fc1s[i](y)
-            y = y * (1 + self.gammas[i](t_embed)) + self.betas[i](t_embed)
-            y = F.silu(y)
-            y = self.dropouts[i](y)
-            y = self.fc2s[i](y)
-            h = h + y
+            for block in self.blocks:
+                h = block(h, t_embed)
 
-        h = F.layer_norm(h, (self.hidden,))
-        v = self.output(h)
-        return v
+            # Unpatchify: [B, num_tokens, hidden] -> [B, num_tokens, patch_dim] -> [B, x_dim]
+            h = self.output_norm(h, t_embed)
+            h = self.output_proj(h)
+            return h.reshape(B, self.x_dim)
+        else:
+            ## SwiGluRes architecture
+            h = self.input_proj(x_t)
+
+            for block in self.blocks:
+                h = block(h, t_embed)
+
+            h = self.output_norm(h)
+            return self.output_proj(h)
 
     ## forward for simple time embedding and flow matcher
     def old_forward(self, x_t, t):
@@ -220,10 +278,10 @@ class NFFM(nn.Module):
         self.eval()
         
         code_dim = int(config["decoder"]["code_dim"])
-        width = config["nffm"]["width"]
+        # width = config["nffm"]["width"]
+        width = int(config["decoder"]["code_dim"])
         
         x0 = sample_normal(num_samples, width)
-        ## Change out x0 with data and see if samples correctly
         x0.to(self.device)
         if x0.dim() == 1:
             x0 = x0.unsqueeze(0)
@@ -293,6 +351,9 @@ def sample_normal(batch_size, latent_dim):
     return torch.randn(batch_size, latent_dim)
 
 def sample_time(batch_size, eps=1e-4):
-    t = torch.rand(batch_size, 1)
+    t = torch.distributions.Beta(2.0, 2.0).sample((batch_size, 1))
     return t.clamp(eps, 1 - eps)
 
+def sample_time_uniform(batch_size, eps=1e-4):
+    t = torch.rand(batch_size, 1)
+    return t.clamp(eps, 1 - eps)

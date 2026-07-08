@@ -1,6 +1,9 @@
 
 import os
 import torch
+from scipy.optimize import linear_sum_assignment
+import ot
+import numpy as np
 
 from funcmol.dataset.field_maker import FieldMaker
 from funcmol.utils.utils_nf import load_network, infer_codes, normalize_code
@@ -224,3 +227,25 @@ def get_stats(
     fabric.print(f"std: {std.item()}")
     fabric.print(f"codes size: {codes.shape}")
     return max, min, mean, std
+
+def compute_ot_perm(x0: torch.Tensor, x1: torch.Tensor) -> torch.Tensor:
+    ## Make cost matrix
+    cost = torch.cdist(x0, x1, p=2).pow(2)
+
+    _, col_ind = linear_sum_assignment(cost.detach().cpu().numpy())
+
+    return torch.tensor(col_ind, device=x0.device, dtype=torch.long)
+
+def compute_ot_fast(x0: torch.Tensor, x1: torch.Tensor) -> torch.Tensor:
+    cost = torch.cdist(x0, x1, p=2).pow(2)
+    cost_np = cost.detach().cpu().numpy()
+
+    n = cost_np.shape[0]
+    a = np.ones(n) / n
+    b = np.ones(n) / n
+    
+    plan = ot.emd(a , b, cost_np)
+
+    permut = plan.argmax(axis=1)
+
+    return torch.tensor(permut, device=x0.device, dtype=torch.long)

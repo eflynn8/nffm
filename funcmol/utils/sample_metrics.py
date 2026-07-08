@@ -153,7 +153,7 @@ def eval_unbound_atoms(
         print(f"Loading SDF failed with error: {e}")
         # if os.path.getsize(sample_sdf) == 0:
         #     print("Sample sdf is empty.")
-        return None
+        return None, None
 
     unbound_fracs = []
     for mol in mols:
@@ -162,13 +162,47 @@ def eval_unbound_atoms(
     unbound_fracs = np.array(unbound_fracs)
     if len(unbound_fracs) == 0:
         print("Unbound Fracs is empty.")
-        return None
+        return None, None
     print(unbound_fracs)
 
     print(f"Num Mols w Unbound: {len(np.nonzero(unbound_fracs)[0])}; Avg Frac: {np.mean(unbound_fracs)}, % Mols w Unbounded: {len(np.nonzero(unbound_fracs)[0]) / len(unbound_fracs) * 100}")
-    return np.mean(unbound_fracs)
+    return np.mean(unbound_fracs), (len(np.nonzero(unbound_fracs)[0]) / len(unbound_fracs))
 
+def sample_validity(exp_dir: str) -> float:
+    print("CWD: ", os.getcwd())
 
-# exp_dir = "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/funcmol/fm_qm9_20251209_122712_025890"
+    sample_sdf = f"{exp_dir}/samples/molecules_obabel.sdf"
+
+    # try:
+    #     mols = load_sdf(sample_sdf)
+    # except Exception as e:
+    #     print(f"Loading SDF failed with error: {e}")
+    #     # if os.path.getsize(sample_sdf) == 0:
+    #     #     print("Sample sdf is empty.")
+    #     return None
+
+    supplier = Chem.SDMolSupplier(sample_sdf, sanitize=True, removeHs = False)
+
+    total = 0
+    valid = 0
+
+    for mol in supplier:
+        total += 1
+        if mol is not None:
+            valid += 1
+    
+    if total == 0:
+        print("No molecules found in SDF file.")
+        return 0.0
+    
+    frac_valid = valid / total
+    print(f"Total molecules : {total}")
+    print(f"Valid molecules : {valid}")
+    print(f"Frac Valid: {frac_valid}")
+    return frac_valid
+    
+# exp_dir = "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/funcmol/nffm_swi_qm9_20260430_163434_242409"
+# og_exp_dir = "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/funcmol/og_fm_qm9_20260418_085252_163366"
+# val = sample_validity(exp_dir)
 # eval_unbound_atoms(exp_dir)
 # eval_train_samples(exp_dir)

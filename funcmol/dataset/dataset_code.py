@@ -61,13 +61,13 @@ class CodeDataset(Dataset):
             - Sets `self.curr_codes` to the loaded codes from the specified or random index.
             - Prints the path of the loaded codes.
         """
-        ## TODO: Put back to normal
         if index is None:
             index = torch.randint(0, self.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
         code_path = os.path.join(self.codes_dir, self.list_codes[index])
         print(">> loading codes: ", code_path)
         self.curr_codes = torch.load(code_path, weights_only=False)
 
+        ## Debug load 1 version
         # code_path = os.path.join(self.codes_dir, "debug_codes_0002_0.pt")
         # print(">> loading codes: ", code_path)
         # self.curr_codes = torch.load(code_path, weights_only=False).reshape(1, -1)
@@ -106,6 +106,8 @@ def create_code_loaders(
 
     # reduce the dataset size for debugging
     if config["debug"] or split in ["val", "test"]:
+        ## Fix shape of val to account for only one file read in
+        dset.curr_codes = dset.curr_codes.reshape(1, -1)
         indexes = list(range(len(dset)))
         random.Random(0).shuffle(indexes)
         indexes = indexes[:5000]
@@ -116,12 +118,11 @@ def create_code_loaders(
             dset = Subset(dset, indexes).dataset  # Smaller training set for debugging
             print(f"Checking length of dset: {len(dset)}")
     
-    ## TODO: Change back to true for shuffle on train
     loader = torch.utils.data.DataLoader(
         dset,
         batch_size=min(config["dset"]["batch_size"], len(dset)),
         num_workers=config["dset"]["num_workers"],
-        shuffle=False if split == "train" else False,
+        shuffle=True if split == "train" else False,
         pin_memory=True,
         drop_last=True,
     )

@@ -15,6 +15,7 @@ from funcmol.models.adamw import AdamW
 from funcmol.models.ema import ModelEma
 from funcmol.utils.utils_base import setup_fabric
 from funcmol.utils.utils_nf import infer_codes_occs_batch, load_neural_field, normalize_code
+from funcmol.utils.sample_metrics import eval_train_samples, eval_unbound_atoms
 from funcmol.dataset.dataset_code import create_code_loaders
 from funcmol.dataset.dataset_field import create_field_loaders
 
@@ -132,11 +133,14 @@ def main(config):
                         best_res = val_loss
 
         # sample and save
+        avg_frac_unbound = None
+        frac_w_unbound = None
         if ((epoch + 1) % config["sample_every"] == 0 or epoch == config["num_epochs"] - 1) and epoch != 0:
             with fabric.rank_zero_first():
                 if fabric.global_rank == 0:
                     try:
                         sample(funcmol_ema, dec_module, config, fabric)
+                        avg_frac_unbound, frac_w_unbound = eval_unbound_atoms(os.path.join(config["dirname"], "samples"))
                     except Exception as e:
                         fabric.print(f"Error during sampling: {e}")
             # save
@@ -166,6 +170,8 @@ def main(config):
                 "trainer/global_step": epoch,
                 "train_loss": train_loss,
                 "val_loss": val_loss,
+                "avg_frac_unbound": avg_frac_unbound,
+                "frac_mols_unbound": frac_w_unbound
             })
 
 

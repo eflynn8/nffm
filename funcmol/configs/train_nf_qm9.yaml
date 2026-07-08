@@ -11,11 +11,11 @@ seed: 1234
 exp_dir: exps/neural_field
 exp_name: "nf_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
 dirname: "${exp_dir}/${exp_name}"
-reload_model_path: null
+reload_model_path: "/net/galaxy/home/koes/elf152/funcmol/funcmol/exps/neural_field/nf_qm9_20260311_121815_622620"
 n_samples: None
 
 # training params
-n_epochs: 500
+n_epochs: 1000
 eval_every: 5
 use_ema: False
 lr_decay: False

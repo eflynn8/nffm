@@ -364,6 +364,7 @@ def load_network(
     net.load_state_dict(net_dict)
 
     weight_first_layer_after = next(iter(net_dict.values())).sum()
+    # weight_first_layer_after = next(iter(net.state_dict().values())).sum()
     assert weight_first_layer_before != weight_first_layer_after, "loading did not work"
     fabric.print(f">> loaded {net_name}")
 

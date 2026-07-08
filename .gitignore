@@ -1,4 +1,5 @@
-*.out
+slurm-*
 *.png
+*.gif
 funcmol/exps/
 exps/

@@ -10,7 +10,7 @@ n_dataset_iterations: 10
 dirname: ${nf_pretrained_path}/codes/${split}
 
 # overwrite
-split: train
+split: val
 dset:
   data_aug: True
   batch_size: 1000

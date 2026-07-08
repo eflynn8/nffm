@@ -281,6 +281,7 @@ class Voxels(torch.nn.Module):
         volume_cubes=volume_cubes[~exp_mask].view(-1)
 
         volume_cubes = torch.log(1 - volume_cubes.contiguous())
+        # print("Problem line.")
         volume = 1- torch.exp(volume.index_put(index,volume_cubes,accumulate=True))
         volume=volume.permute(0,4,1,2,3)
         return volume
