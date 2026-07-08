@@ -6,10 +6,11 @@ defaults:
 
 debug: False
 wandb: False
-seed: 1234
+seed: 8265
 exp_dir: exps/funcmol
 nffm_pretrained_path: exps/funcmol/nffm_transformer_qm9_20260504_145714_635534
-dirname: ${nffm_pretrained_path}/eval_s${wjs.steps_wjs}_ms${wjs.max_steps_wjs}
+dirname: ${nffm_pretrained_path}/nffm_samples_C
+num_samples: 10000
 
 # set the running dir
 hydra:

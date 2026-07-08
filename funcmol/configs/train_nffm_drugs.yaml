@@ -35,22 +35,22 @@ encoder:
 
 # optim params
 lr: 3e-4
-use_lr_schedule: 1
+use_lr_schedule: 0
 num_warmup_iter: 4000
 wd: 1e-2
 ema_decay: 0
 
 # sample params
-num_samples: 20
+num_samples: 1000
 num_steps: 200
 
 # nffm params
 nffm:
   width: 2048
-  depth: 8
+  depth: 10
   time_dim: 256
   num_freqs: 64
-  dropout: 0.2
+  dropout: 0.1
   use_ot: False
   arch: "transformer"
   patch_dim: 32

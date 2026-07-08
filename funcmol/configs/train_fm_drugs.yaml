@@ -14,7 +14,7 @@ nf_pretrained_path: exps/neural_field/nf_drugs_20260330_164143_443508
 exp_dir: exps/funcmol
 exp_name: "fm_${dset.dset_name}_${now:%Y%m%d}_${now:%H%M%S}_${now:%f}"
 dirname: "${exp_dir}/${exp_name}"
-reload_model_path: null
+reload_model_path: "exps/funcmol/fm_drugs_20260610_115435_897724"
 
 # data params
 smooth_sigma: 1.

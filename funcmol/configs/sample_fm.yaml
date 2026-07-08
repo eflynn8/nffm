@@ -6,10 +6,10 @@ defaults:
 
 debug: False
 wandb: False
-seed: 1234
+seed: 8265
 exp_dir: exps/funcmol
 fm_pretrained_path: exps/funcmol/og_fm_qm9_20260418_085252_163366
-dirname: ${fm_pretrained_path}/eval_s${wjs.steps_wjs}_ms${wjs.max_steps_wjs}
+dirname: ${fm_pretrained_path}/eval_s${wjs.steps_wjs}_ms${wjs.max_steps_wjs}_C
 
 dset:
   batch_size: 512

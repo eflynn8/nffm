@@ -23,7 +23,7 @@ from funcmol.dataset.dataset_code import create_code_loaders
 from funcmol.dataset.dataset_field import create_field_loaders
 
 
-@hydra.main(config_path="configs", config_name="train_fm_qm9", version_base=None)
+@hydra.main(config_path="configs", config_name="train_nffm_qm9", version_base=None)
 def main(config):
     fabric = setup_fabric(config)
 
@@ -602,7 +602,7 @@ def sample(
         # traj.append(x.detach().cpu())
         # times.append(t)
     
-    samples_np = x.detach().cpu().numpy()
+    # samples_np = x.detach().cpu().numpy()
     
     # print(f"Sampled X: {x}")
     # sample_code_dist = torch.norm(data - x, p=2)

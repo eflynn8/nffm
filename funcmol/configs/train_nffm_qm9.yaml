@@ -3,7 +3,6 @@ defaults:
   - encoder: cnn
   - decoder: decoder_global
   - denoiser: mlp_445M
-  - wjs: wjs_training
   - override hydra/job_logging: custom
   - _self_
 
