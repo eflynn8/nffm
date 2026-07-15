@@ -325,6 +325,11 @@ def set_requires_grad(module: nn.Module, tf: bool = False) -> None:
     for param in module.parameters():
         param.requires_grad = tf
 
+def canonicalize(k):
+    for p in ("_orig_mod.module._orig_mod.", "_orig_mod.module.", "module._orig_mod.", "_orig_mod.", "module."):
+        if k.startswith(p):
+            return k[len(p):]
+    return k
 
 def load_network(
     checkpoint: dict,
@@ -350,24 +355,47 @@ def load_network(
     """
     net_dict = net.state_dict()
     weight_first_layer_before = next(iter(net_dict.values())).sum()
-    new_state_dict = OrderedDict()
-    key = f"{net_name}_state_dict" if sd is None else sd
-    for k, v in checkpoint[key].items():
-        if sd is not None:
-            k = k[17:] if k[:17] == "_orig_mod.module." else k
-        else:
-            k = k[10:] if k[:10] == "_orig_mod." and not is_compile else k  # remove compile prefix.
-        new_state_dict[k] = v
+    # new_state_dict = OrderedDict()
+    # key = f"{net_name}_state_dict" if sd is None else sd
+    # for k, v in checkpoint[key].items():
+    #     if sd is not None:
+    #         k = k[17:] if k[:17] == "_orig_mod.module." else k
+    #     else:
+    #         k = k[10:] if k[:10] == "_orig_mod." and not is_compile else k  # remove compile prefix.
+    #     new_state_dict[k] = v
 
-    pretrained_dict = {k: v for k, v in new_state_dict.items() if k in net_dict}
-    net_dict.update(pretrained_dict)
+    # pretrained_dict = {k: v for k, v in new_state_dict.items() if k in net_dict}
+    # net_dict.update(pretrained_dict)
+    # net.load_state_dict(net_dict)
+
+    # weight_first_layer_after = next(iter(net_dict.values())).sum()
+    # print("checkpoint key sample:", list(checkpoint[key].keys())[:3])
+    # print("net_dict key sample:", list(net_dict.keys())[:3])
+    # print(f"matched {len(pretrained_dict)} / {len(new_state_dict)} keys")
+    # # weight_first_layer_after = next(iter(net.state_dict().values())).sum()
+    # assert weight_first_layer_before != weight_first_layer_after, "loading did not work"
+
+    canon_to_net_key = {canonicalize(k): k for k in net_dict.keys()}
+
+    key = f"{net_name}_state_dict" if sd is None else sd
+    new_state_dict = OrderedDict()
+    unmatched = []
+    for k, v in checkpoint[key].items():
+        canon_k = canonicalize(k)
+        if canon_k in canon_to_net_key:
+            new_state_dict[canon_to_net_key[canon_k]] = v
+        else:
+            unmatched.append(k)
+
+    if unmatched:
+        fabric.print(f">> WARNING: {len(unmatched)} unmatched keys for '{net_name}': {unmatched[:5]}")
+
+    net_dict.update(new_state_dict)
     net.load_state_dict(net_dict)
 
-    weight_first_layer_after = next(iter(net_dict.values())).sum()
-    # weight_first_layer_after = next(iter(net.state_dict().values())).sum()
+    weight_first_layer_after = next(iter(net.state_dict().values())).sum()  # read from net, not the intermediate dict
     assert weight_first_layer_before != weight_first_layer_after, "loading did not work"
     fabric.print(f">> loaded {net_name}")
-
     return net
 
 

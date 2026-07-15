@@ -74,6 +74,8 @@ def main(config):
     with torch.no_grad():
         funcmol_ema = ModelEma(funcmol, decay=config["ema_decay"])
         funcmol_ema = torch.compile(funcmol_ema)
+    
+    funcmol, optimizer = fabric.setup(funcmol, optimizer)
 
     if config["reload_model_path"] is not None:
         fabric.print(f">> loading checkpoint from {config['reload_model_path']}")
@@ -82,7 +84,7 @@ def main(config):
         with torch.no_grad():
             if config["reload_model_path"] is not None:
                 funcmol_ema, _ = load_checkpoint_fm(funcmol_ema, config["reload_model_path"], fabric=fabric)
-    funcmol, optimizer = fabric.setup(funcmol, optimizer)
+    # funcmol, optimizer = fabric.setup(funcmol, optimizer)
 
     ##############################
     # metrics
