@@ -78,6 +78,8 @@ def main(config):
     with torch.no_grad():
         nffm_ema = ModelEma(nffm, decay=config["ema_decay"])
         nffm_ema = torch.compile(nffm_ema)
+    
+    nffm, optimizer = fabric.setup(nffm, optimizer)
 
     if config["reload_model_path"] is not None:
         fabric.print(f">> loading checkpoint from {config['reload_model_path']}")
@@ -85,8 +87,8 @@ def main(config):
         dec_module.set_code_stats(code_stats)
         with torch.no_grad():
             if config["reload_model_path"] is not None:
-                funcmol_ema, _ = load_checkpoint_fm(funcmol_ema, config["reload_model_path"], fabric=fabric)
-    nffm, optimizer = fabric.setup(nffm, optimizer)
+                nffm_ema, _ = load_checkpoint_fm(nffm_ema, config["reload_model_path"], fabric=fabric)
+    # nffm, optimizer = fabric.setup(nffm, optimizer)
 
     ##############################
     # metrics
