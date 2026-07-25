@@ -10,7 +10,7 @@ import torchmetrics
 from funcmol.models.funcmol import create_funcmol
 from funcmol.models.nffm import create_nffm, sample_data, sample_normal, sample_time, make_molecules
 from funcmol.utils.utils_fm import (
-    add_noise_to_code, load_checkpoint_fm, log_metrics,
+    add_noise_to_code, load_checkpoint_nffm, log_metrics,
     compute_code_stats_offline, compute_codes, compute_ot_perm, compute_ot_fast
 )
 from funcmol.models.adamw import AdamW
@@ -83,11 +83,13 @@ def main(config):
 
     if config["reload_model_path"] is not None:
         fabric.print(f">> loading checkpoint from {config['reload_model_path']}")
-        nffm, optimizer, code_stats = load_checkpoint_fm(nffm, config["reload_model_path"], optimizer, fabric=fabric)
+        nffm, optimizer, code_stats = load_checkpoint_nffm(nffm, config["reload_model_path"], optimizer, fabric=fabric)
         dec_module.set_code_stats(code_stats)
         with torch.no_grad():
             if config["reload_model_path"] is not None:
-                nffm_ema, _ = load_checkpoint_fm(nffm_ema, config["reload_model_path"], fabric=fabric)
+                nffm_ema, _ = load_checkpoint_nffm(nffm_ema, config["reload_model_path"], fabric=fabric)
+        # acc_iter = nffm.get("acc_iter", 0)
+        # print(f"Resumed at acc_iter={acc_iter}")
     # nffm, optimizer = fabric.setup(nffm, optimizer)
 
     ##############################
@@ -164,9 +166,11 @@ def main(config):
             state = {
                 "epoch": epoch + 1,
                 "config": config,
+                "state_dict": nffm.state_dict(),
                 "state_dict_ema": nffm_ema.state_dict(),
                 "optimizer": optimizer.state_dict(),
-                "code_stats": dec_module.code_stats
+                "code_stats": dec_module.code_stats,
+                "acc_iter": acc_iter
             }
             fabric.save(os.path.join(config["dirname"], "checkpoint.pth.tar"), state)
 

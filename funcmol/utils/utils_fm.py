@@ -55,6 +55,35 @@ def load_checkpoint_fm(
         fabric.print(f">> loaded model trained for {checkpoint['epoch']} epochs")
         return model, checkpoint["code_stats"]
 
+def load_checkpoint_nffm(
+    model: torch.nn.Module,
+    pretrained_path: str,
+    optimizer: torch.optim.Optimizer = None,
+    fabric = None,
+):
+    """
+    Loads a checkpoint file and restores the model and optimizer states.
+
+    Args:
+        model (torch.nn.Module): The model to load the checkpoint into.
+        pretrained_path (str): The path to the directory containing the checkpoint file.
+        optimizer (torch.optim.Optimizer, optional): The optimizer to load the checkpoint into. Defaults to None.
+        best_model (bool, optional): Whether to load the best model checkpoint or the regular checkpoint.
+            Defaults to True.
+
+    Returns:
+        tuple: A tuple containing the loaded model, optimizer (if provided), and the number of epochs trained.
+    """
+    checkpoint = fabric.load(os.path.join(pretrained_path, "checkpoint.pth.tar"))
+    if optimizer is not None:
+        load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict", net_name="denoiser")
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        return model, optimizer, checkpoint["code_stats"]
+    else:
+        load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict", net_name="denoiser")
+        fabric.print(f">> loaded model trained for {checkpoint['epoch']} epochs")
+        return model, checkpoint["code_stats"]
+
 
 def log_metrics(
     exp_name: str,
