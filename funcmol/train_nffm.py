@@ -174,7 +174,7 @@ def main(config):
             }
             fabric.save(os.path.join(config["dirname"], "checkpoint.pth.tar"), state)
 
-
+	curr_lr = optimizer.param_groups[0]["lr"]
         # log metrics
         log_metrics(
             config["exp_name"],
@@ -192,7 +192,9 @@ def main(config):
                 "train_loss": train_loss,
                 "val_loss": val_loss,
                 "avg_frac_unbound": avg_frac_unbound,
-                "frac_mols_unbound": frac_w_unbound
+                "frac_mols_unbound": frac_w_unbound,
+		"acc_iter": acc_iter,
+		"lr": curr_lr
             })
         
         if acc_iter % 50 == 0:
