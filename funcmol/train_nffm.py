@@ -88,8 +88,8 @@ def main(config):
         with torch.no_grad():
             if config["reload_model_path"] is not None:
                 nffm_ema, _ = load_checkpoint_nffm(nffm_ema, config["reload_model_path"], fabric=fabric)
-        # acc_iter = nffm.get("acc_iter", 0)
-        # print(f"Resumed at acc_iter={acc_iter}")
+        acc_iter = nffm.get("acc_iter", 0)
+        print(f"Resumed at acc_iter={acc_iter}")
     # nffm, optimizer = fabric.setup(nffm, optimizer)
 
     ##############################
@@ -101,7 +101,10 @@ def main(config):
     # start training
     fabric.print(">> start training the flow matcher", config["exp_name"])
     best_res = 1e10
-    acc_iter = 0
+    if config["reload_model_path"] is None:
+        acc_iter = 0
+    else:
+        acc_iter = nffm.get("acc_iter", 0)
 
     for epoch in range(0, config["num_epochs"]):
         t0 = time.time()
@@ -624,6 +627,8 @@ def sample(
     #     plot_loss_over_sample(endpt_loss_per_step, t_vals, epoch, loss_type="endpt")
     
     make_molecules(x, dec_module, dirname_out, config, fabric)
+
+    return x
 
 
 def sample_denoiser(
