@@ -67,6 +67,9 @@ def main(config):
 
     config["num_iterations"] = config["num_epochs"] * len(loader_train)
 
+    if "total_num_epochs" in config:
+        config["num_iterations"] = config["total_num_epochs"] * len(loader_train)
+
     ##############################
     # create Funcmol, optimizer, criterion, EMA, metrics
     # funcmol = create_funcmol(config, fabric)
@@ -83,12 +86,11 @@ def main(config):
 
     if config["reload_model_path"] is not None:
         fabric.print(f">> loading checkpoint from {config['reload_model_path']}")
-        nffm, optimizer, code_stats = load_checkpoint_nffm(nffm, config["reload_model_path"], optimizer, fabric=fabric)
+        nffm, optimizer, code_stats, acc_iter = load_checkpoint_nffm(nffm, config["reload_model_path"], optimizer, fabric=fabric)
         dec_module.set_code_stats(code_stats)
         with torch.no_grad():
             if config["reload_model_path"] is not None:
-                nffm_ema, _ = load_checkpoint_nffm(nffm_ema, config["reload_model_path"], fabric=fabric)
-        acc_iter = nffm.get("acc_iter", 0)
+                nffm_ema, _, _ = load_checkpoint_nffm(nffm_ema, config["reload_model_path"], fabric=fabric)
         print(f"Resumed at acc_iter={acc_iter}")
     # nffm, optimizer = fabric.setup(nffm, optimizer)
 
@@ -103,8 +105,6 @@ def main(config):
     best_res = 1e10
     if config["reload_model_path"] is None:
         acc_iter = 0
-    else:
-        acc_iter = nffm.get("acc_iter", 0)
 
     for epoch in range(0, config["num_epochs"]):
         t0 = time.time()
@@ -196,8 +196,8 @@ def main(config):
                 "val_loss": val_loss,
                 "avg_frac_unbound": avg_frac_unbound,
                 "frac_mols_unbound": frac_w_unbound,
-		        "acc_iter": acc_iter,
-		        "lr": curr_lr
+                "acc_iter": acc_iter,
+                "lr": curr_lr
             })
         
         if acc_iter % 50 == 0:
@@ -700,7 +700,7 @@ def adjust_learning_rate(optimizer: torch.optim.Optimizer, iteration: int, confi
         return config["lr"]
     else:
         if iteration < config["num_warmup_iter"]:
-            lr_ratio = config["lr"] * float((iteration + 1) / config["num_warmup_iter"])
+            lr_ratio = float((iteration + 1) / config["num_warmup_iter"])
         else:
             # decay proportionally with the square root of the iteration
             lr_ratio = 1 - (iteration - config["num_warmup_iter"] + 1) / (config["num_iterations"] - config["num_warmup_iter"] + 1)
