@@ -79,11 +79,11 @@ def main(config):
 
     if config["reload_model_path"] is not None:
         fabric.print(f">> loading checkpoint from {config['reload_model_path']}")
-        funcmol, optimizer, code_stats = load_checkpoint_fm(funcmol, config["reload_model_path"], optimizer, fabric=fabric)
+        funcmol, optimizer, code_stats, acc_iter = load_checkpoint_fm(funcmol, config["reload_model_path"], optimizer, fabric=fabric)
         dec_module.set_code_stats(code_stats)
         with torch.no_grad():
             if config["reload_model_path"] is not None:
-                funcmol_ema, _ = load_checkpoint_fm(funcmol_ema, config["reload_model_path"], fabric=fabric)
+                funcmol_ema, _, _ = load_checkpoint_fm(funcmol_ema, config["reload_model_path"], fabric=fabric)
     # funcmol, optimizer = fabric.setup(funcmol, optimizer)
 
     ##############################
@@ -95,7 +95,8 @@ def main(config):
     # start training
     fabric.print(">> start training the denoiser", config["exp_name"])
     best_res = 1e10
-    acc_iter = 0
+    if config["reload_model_path"] is None:
+        acc_iter = 0
 
     for epoch in range(0, config["num_epochs"]):
         t0 = time.time()
@@ -155,7 +156,7 @@ def main(config):
             }
             fabric.save(os.path.join(config["dirname"], "checkpoint.pth.tar"), state)
 
-
+        curr_lr = optimizer.param_groups[0]["lr"]
         # log metrics
         log_metrics(
             config["exp_name"],
@@ -173,7 +174,9 @@ def main(config):
                 "train_loss": train_loss,
                 "val_loss": val_loss,
                 "avg_frac_unbound": avg_frac_unbound,
-                "frac_mols_unbound": frac_w_unbound
+                "frac_mols_unbound": frac_w_unbound,
+                "acc_iter": acc_iter,
+                "lr": curr_lr
             })
 
 
@@ -316,9 +319,10 @@ def sample(
 
     t0 = time.time()
     with torch.no_grad():
-        _ = model.sample(dec=dec_module, save_dir=dirname_out, config=config, fabric=fabric)
+        xyz, x = model.sample(dec=dec_module, save_dir=dirname_out, config=config, fabric=fabric)
     tf = time.time()
     fabric.print(f">> done sampling (time ellapsed: {(tf - t0):.2f}s")
+    return x
 
 
 def compute_loss(

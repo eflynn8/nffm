@@ -49,11 +49,11 @@ def load_checkpoint_fm(
     if optimizer is not None:
         load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict_ema", net_name="denoiser")
         optimizer.load_state_dict(checkpoint["optimizer"])
-        return model, optimizer, checkpoint["code_stats"]
+        return model, optimizer, checkpoint["code_stats"], checkpoint["acc_iter"]
     else:
         load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict_ema", net_name="denoiser")
         fabric.print(f">> loaded model trained for {checkpoint['epoch']} epochs")
-        return model, checkpoint["code_stats"]
+        return model, checkpoint["code_stats"], checkpoint["acc_iter"]
 
 def load_checkpoint_nffm(
     model: torch.nn.Module,
@@ -78,11 +78,11 @@ def load_checkpoint_nffm(
     if optimizer is not None:
         load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict", net_name="denoiser")
         optimizer.load_state_dict(checkpoint["optimizer"])
-        return model, optimizer, checkpoint["code_stats"]
+        return model, optimizer, checkpoint["code_stats"], checkpoint["acc_iter"]
     else:
         load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict", net_name="denoiser")
         fabric.print(f">> loaded model trained for {checkpoint['epoch']} epochs")
-        return model, checkpoint["code_stats"]
+        return model, checkpoint["code_stats"], checkpoint["acc_iter"]
 
 
 def log_metrics(
