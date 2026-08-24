@@ -49,11 +49,21 @@ def load_checkpoint_fm(
     if optimizer is not None:
         load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict_ema", net_name="denoiser")
         optimizer.load_state_dict(checkpoint["optimizer"])
-        return model, optimizer, checkpoint["code_stats"], checkpoint["acc_iter"]
+        if "acc_iter" in checkpoint:
+            acc_iter = checkpoint["acc_iter"]
+        else:
+            step_val = checkpoint["optimizer"]["state"][0]["step"]
+            acc_iter = int(step_val.item()) if torch.is_tensor(step_val) else int(step_val)
+        return model, optimizer, checkpoint["code_stats"], acc_iter
     else:
         load_network(checkpoint, model, fabric, is_compile=True, sd="state_dict_ema", net_name="denoiser")
         fabric.print(f">> loaded model trained for {checkpoint['epoch']} epochs")
-        return model, checkpoint["code_stats"], checkpoint["acc_iter"]
+        if "acc_iter" in checkpoint:
+            acc_iter = checkpoint["acc_iter"]
+        else:
+            step_val = checkpoint["optimizer"]["state"][0]["step"]
+            acc_iter = int(step_val.item()) if torch.is_tensor(step_val) else int(step_val)
+        return model, checkpoint["code_stats"], acc_iter
 
 def load_checkpoint_nffm(
     model: torch.nn.Module,
