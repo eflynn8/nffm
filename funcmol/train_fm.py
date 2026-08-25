@@ -63,6 +63,9 @@ def main(config):
     dec_module.set_code_stats(code_stats)
 
     config["num_iterations"] = config["num_epochs"] * len(loader_train)
+    
+    if "total_num_epochs" in config:
+        config["num_iterations"] = config["total_num_epochs"] * len(loader_train)
 
     ##############################
     # create Funcmol, optimizer, criterion, EMA, metrics
@@ -152,7 +155,8 @@ def main(config):
                 "config": config,
                 "state_dict_ema": funcmol_ema.state_dict(),
                 "optimizer": optimizer.state_dict(),
-                "code_stats": dec_module.code_stats
+                "code_stats": dec_module.code_stats,
+                "acc_iter": acc_iter
             }
             fabric.save(os.path.join(config["dirname"], "checkpoint.pth.tar"), state)
 
