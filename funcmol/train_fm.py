@@ -5,6 +5,7 @@ import hydra
 from omegaconf import OmegaConf
 import torch
 import torchmetrics
+import traceback
 
 from funcmol.models.funcmol import create_funcmol
 from funcmol.utils.utils_fm import (
@@ -149,7 +150,10 @@ def main(config):
                         avg_frac_unbound, frac_w_unbound = eval_unbound_atoms(os.path.join(config["dirname"], "samples"))
                     except Exception as e:
                         fabric.print(f"Error during sampling: {e}")
-            # save
+                        fabric.print(traceback.format_exc())
+
+        # save
+        if ((epoch + 1) % config["save_every"] == 0 or epoch == config["num_epochs"] - 1) and epoch != 0:
             state = {
                 "epoch": epoch + 1,
                 "config": config,
@@ -326,7 +330,7 @@ def sample(
         xyz, x = model.sample(dec=dec_module, save_dir=dirname_out, config=config, fabric=fabric)
     tf = time.time()
     fabric.print(f">> done sampling (time ellapsed: {(tf - t0):.2f}s")
-    return x
+    # return x
 
 
 def compute_loss(
