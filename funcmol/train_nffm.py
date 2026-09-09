@@ -225,6 +225,10 @@ def train_flow_matcher(
 
     batch_size = config["dset"]["batch_size"]
     latent_dim = config["decoder"]["code_dim"]
+    if "grad_clip" in config.keys():
+        grad_norm = config["grad_clip"]
+    else:
+        grad_norm = 1.0
 
     if not config["on_the_fly"]:  # and fabric.global_rank == 0:
         index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
@@ -263,6 +267,7 @@ def train_flow_matcher(
 
         optimizer.zero_grad()
         fabric.backward(loss)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_norm)
         optimizer.step()
 
         model_ema.update(model)
@@ -505,7 +510,8 @@ def sample(
     dec_module: torch.nn.Module,
     config: dict,
     fabric: object,
-    epoch = 0
+    epoch = 0,
+    viz_traj=False
 ) -> None:
     """
     Samples from the given model and saves the generated samples to the specified directory.
@@ -558,13 +564,10 @@ def sample(
     t1 = 1.0
     dt = (t1 - t0) / float(num_steps)
 
-    # traj = [x0.detach().cpu()]
+    if viz_traj:
+        traj = [x0.detach().cpu()]
     # times = [0]
     x = x0.to(model.device)
-
-    # # noise_code_dist = torch.norm(data - x, p=2)
-    # # print(f"Noise and codes dist: {noise_code_dist}")
-    # # print(f"debug_t: {debug_t}")
 
     for i in range(num_steps):
         # print(f"Step {i}")
@@ -572,9 +575,6 @@ def sample(
         t_batch = torch.full((x.shape[0], 1), t, device=model.device)
 
         t_vals.append(t)
-        # if debug_t is not None:
-        #     print(f"t_batch: {t_batch}")
-
         ## Predict x1
         x1_hat = model(x, t_batch)
 
@@ -583,35 +583,15 @@ def sample(
         # else:
         #     x_ema = alpha * x_ema + (1 - alpha) * x1_hat
 
-
-    #     # if debug_t is not None and torch.equal(t_batch, debug_t):
-    #     #     x1_t = (1.0 - t) * x0 + t * debug_x1
-    #     #     loss = torch.square(x1_hat - x1_t).mean()
-    #     #     print(f"Loss during sampling with same params: {loss}")
-
         ## Calculate velocity field based on x1
         v = (x1_hat - x) / max(1.0 - float(t), eps)
         # v = (x1_hat - x)
         ## Update x based on velocity
         x = x + dt * v
 
-    #     ## Calculate loss and endpt loss for debug
-    #     if debug_x1 is not None:
-    #         x1_t = (1.0 - t) * x0 + t * debug_x1
-    #         loss_per_step.append(torch.square(x1_t - x).mean().detach().cpu())
-    #         endpt_loss_per_step.append(torch.square(debug_x1 - x1_hat).mean().detach().cpu())
+        if viz_traj and (i % 10 == 0 or i == num_steps-1) :
+            traj.append(x.detach().cpu())
 
-    #     ## Compare interpolated correct x_t and current x
-    #     if debug_t is not None and torch.equal(t_batch, torch.round(debug_t, decimals=2)):
-    #         x1_t = (1.0 - t) * x0 + t * debug_x1
-    #         loss = torch.square(x1_t - x).mean()
-    #         print(f"Loss during sampling with same params at time {t}: {loss}")
-    #         sample_loss = loss
-    #         sample_t = t
-
-        # if i % 50 == 0 or i == num_steps-1:
-        # traj.append(x.detach().cpu())
-        # times.append(t)
     
     # samples_np = x.detach().cpu().numpy()
     
@@ -622,11 +602,10 @@ def sample(
     # plot_codes_umap(codes_np, samples_np, traj=traj, times=times, filename=f"debug_plots/UMAP_eps_{eps}_traj_E_{epoch}.png")
     # animate_codes_pca_points_only(codes_np, samples_np, traj=traj, times=times, stride=50, filename=f"PCA_traj_E_{epoch}.mp4")
     
-    # if debug_x1 is not None:
-    #     plot_loss_over_sample(loss_per_step, t_vals, epoch)
-    #     plot_loss_over_sample(endpt_loss_per_step, t_vals, epoch, loss_type="endpt")
-    
     make_molecules(x, dec_module, dirname_out, config, fabric)
+    if viz_traj:
+        traj = torch.cat(traj, dim=0)
+        make_molecules(traj, dec_module, dirname_out, config, fabric, fname="generation_traj.sdf")
 
     return x
 
