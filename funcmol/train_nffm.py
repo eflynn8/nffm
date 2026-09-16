@@ -296,6 +296,10 @@ def train_flow_matcher_endpoint(
 
     batch_size = config["dset"]["batch_size"]
     latent_dim = config["decoder"]["code_dim"]
+    if "grad_clip" in config.keys():
+            grad_norm = config["grad_clip"]
+    else:
+        grad_norm = 1.0
 
 
     if not config["on_the_fly"]:  # and fabric.global_rank == 0:
@@ -345,6 +349,7 @@ def train_flow_matcher_endpoint(
         ## Update model and optimizer
         optimizer.zero_grad()
         fabric.backward(loss)
+        fabric.clip_gradients(model, optimizer, max_norm=grad_norm)
         optimizer.step()
 
         model_ema.update(model)
