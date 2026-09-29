@@ -26,9 +26,9 @@ def main(config):
 
     # load checkpoint
     with torch.no_grad():
-        funcmol = create_nffm(config, fabric)
-        funcmol, code_stats = load_checkpoint_fm(funcmol, config["nffm_pretrained_path"], fabric=fabric)
-        funcmol = fabric.setup_module(funcmol)
+        nffm = create_nffm(config, fabric)
+        nffm, code_stats, _ = load_checkpoint_fm(nffm, config["nffm_pretrained_path"], fabric=fabric)
+        nffm = fabric.setup_module(nffm)
 
         nf_checkpoint = fabric.load(os.path.join(config["nf_pretrained_path"], "model.pt"))
         config_nf = nf_checkpoint["config"]
@@ -39,7 +39,7 @@ def main(config):
     # ----------------------
     # sample
     fabric.print(">> saving samples in", config["dirname"])
-    sample(funcmol, dec_module, config, fabric)
+    sample(nffm, dec_module, config, fabric, viz_traj=True)
 
 if __name__ == "__main__":
     main()

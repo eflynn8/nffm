@@ -65,10 +65,10 @@ def main(config):
         code_stats = compute_code_stats_offline(loader_train, "train", fabric, config["normalize_codes"])
     dec_module.set_code_stats(code_stats)
 
-    config["num_iterations"] = config["num_epochs"] * len(loader_train)
+    config["num_iterations"] = int(config["num_epochs"] * len(loader_train))
 
     if "total_num_epochs" in config:
-        config["num_iterations"] = config["total_num_epochs"] * len(loader_train)
+        config["num_iterations"] = int(config["total_num_epochs"] * len(loader_train))
 
     ##############################
     # create Funcmol, optimizer, criterion, EMA, metrics
@@ -349,8 +349,16 @@ def train_flow_matcher_endpoint(
         ## Update model and optimizer
         optimizer.zero_grad()
         fabric.backward(loss)
-        fabric.clip_gradients(model, optimizer, max_norm=grad_norm)
-        optimizer.step()
+
+        grad_norm = fabric.clip_gradients(model, optimizer, max_norm=grad_norm, error_if_nonfinite=False)
+        if not torch.isfinite(grad_norm):
+            print(f"non-finite grad norm, skipping update. Loss was: {loss.item()}")
+            optimizer.zero_grad()
+        else:
+            optimizer.step()
+
+        # fabric.clip_gradients(model, optimizer, max_norm=grad_norm)
+        # optimizer.step()
 
         model_ema.update(model)
         metrics.update(loss)
@@ -683,6 +691,7 @@ def adjust_learning_rate(optimizer: torch.optim.Optimizer, iteration: int, confi
     if config["use_lr_schedule"] <= 0:
         return config["lr"]
     else:
+        num_warmup_iter = float(config["num_warmup_iter"])
         if iteration < config["num_warmup_iter"]:
             lr_ratio = float((iteration + 1) / config["num_warmup_iter"])
         else:
