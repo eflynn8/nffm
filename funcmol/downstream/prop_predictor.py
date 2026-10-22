@@ -3,9 +3,7 @@ import torch
 import torch.nn as nn
  
  
-# Default QM9 property order. Must match the keys in your batch dict exactly
-# (note u298/h298/g298, not u/h/g). Add, remove, or reorder entries here to
-# change which properties get a model.
+## QM9 properties to learn, should match with config property dictionary
 QM9_PROPERTIES = [
     "mu", "alpha", "homo", "lumo", "gap",
     "r2", "zpve", "u0", "u298", "h298", "g298", "cv",
@@ -151,6 +149,95 @@ def create_single_property_predictors(config: dict, fabric: object) -> dict:
         f"{(total_params / 1e6):.02f}M total parameters"
     )
  
+    return models
+
+class NoiseAwareSinglePropertyPredictor(nn.Module):
+    """
+    Time-based version of SinglePropertyPredictor model that takes in a predicted x1
+    from a flow matching model to approximate the codes seen during guided sampling.
+
+    Takes in both sample codes, x, and time step, t.
+    """
+ 
+    def __init__(
+        self,
+        input_dim: int = 1024,
+        trunk_widths: Sequence[int] = (512, 256),
+        head_hidden_dim: int = 64,
+        dropout: float = 0.1,
+        time_embed_dim: int = 64,
+    ):
+        super().__init__()
+ 
+        self.time_embed = nn.Sequential(
+            nn.Linear(1, time_embed_dim),
+            nn.GELU(),
+            nn.Linear(time_embed_dim, input_dim),  # projected to match code dim, added elementwise
+        )
+ 
+        dims = [input_dim, *trunk_widths]
+        self.trunk = nn.ModuleList(
+            [
+                ResidualMLPBlock(dims[i], dims[i + 1], dropout=dropout)
+                for i in range(len(dims) - 1)
+            ]
+        )
+        self.head = PropertyHead(dims[-1], head_hidden_dim, dropout=dropout)
+ 
+    def forward(self, x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            x: (batch, input_dim) code -- possibly a noisy/intermediate
+                x1_hat estimate
+            t: (batch, 1) time value in [0, 1]
+ 
+        Returns:
+            (batch, 1) tensor: this model's single property prediction.
+        """
+        h = x + self.time_embed(t)
+        for block in self.trunk:
+            h = block(h)
+        return self.head(h)
+
+def create_noise_aware_single_property_predictors(config: dict, fabric: object) -> dict:
+    """
+    Builds NoiseAwareSinglePropertyPredictor instances; each model
+    additionally takes t as an input, so it can be trained on partially
+    formed codes
+
+    Expects config["property_predictor"] to have the same keys as the
+    non-noise-aware version (trunk_widths, head_hidden_dim, dropout,
+    property_names), plus an optional time_embed_dim (defaults to 64,
+    matching the class's own default).
+    """
+    input_dim = config["decoder"]["code_dim"]
+    trunk_widths = config["property_predictor"]["trunk_widths"]
+    head_hidden_dim = config["property_predictor"]["head_hidden_dim"]
+    dropout = config["property_predictor"]["dropout"]
+    time_embed_dim = config["property_predictor"].get("time_embed_dim", 64)
+    property_names = config["property_predictor"]["property_names"]
+
+    models = {}
+    total_params = 0
+    for name in property_names:
+        model = NoiseAwareSinglePropertyPredictor(
+            input_dim=input_dim,
+            trunk_widths=trunk_widths,
+            head_hidden_dim=head_hidden_dim,
+            dropout=dropout,
+            time_embed_dim=time_embed_dim,
+        )
+        n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        total_params += n_params
+        fabric.print(f">> {name} noise-aware predictor has {(n_params / 1e6):.02f}M parameters")
+
+        models[name] = torch.compile(model)
+
+    fabric.print(
+        f">> {len(property_names)} noise-aware single-property predictors, "
+        f"{(total_params / 1e6):.02f}M total parameters"
+    )
+
     return models
  
  

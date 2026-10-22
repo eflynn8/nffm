@@ -4,7 +4,7 @@ import time
 from funcmol.dataset.field_maker import FieldMaker
 import hydra
 import itertools
-from omegaconf import OmegaConf
+import omegaconf
 import torch
 import torch.nn as nn
 import torchmetrics
@@ -16,9 +16,10 @@ from funcmol.utils.utils_base import setup_fabric
 from funcmol.utils.utils_nf import infer_codes_occs_batch, load_neural_field, normalize_code
 from funcmol.dataset.dataset_code import create_code_loaders
 from funcmol.dataset.dataset_field import create_field_loaders
-from funcmol.downstream.prop_predictor import create_single_property_predictors
+from funcmol.downstream.prop_predictor import create_single_property_predictors, create_noise_aware_single_property_predictors
+from funcmol.models.nffm import create_nffm, sample_normal, sample_time
 from funcmol.utils.utils_fm import (
-    add_noise_to_code, load_checkpoint_nffm, log_metrics,
+    add_noise_to_code, load_checkpoint_nffm, load_checkpoint_fm, log_metrics,
     compute_code_stats_offline, compute_codes
 )
 
@@ -34,7 +35,7 @@ def main(config):
     exp_name, dirname = config["exp_name"], config["dirname"]
     if not config["on_the_fly"]:
         codes_dir = config["codes_dir"]
-    config = OmegaConf.to_container(config)
+    config = omegaconf.OmegaConf.to_container(config)
     config["exp_name"], config["dirname"] = exp_name, dirname  # TODO: make this better
     if not config["on_the_fly"]:
         config["codes_dir"] = codes_dir
@@ -88,11 +89,19 @@ def main(config):
     # x1 = codes
 
     ##############################
-    # create model, optimizer, criterion, metrics
+    ## create model, optimizer, criterion, metrics
 
     # models = create_single_property_predictors(config, fabric)
-    models = nn.ModuleDict(create_single_property_predictors(config, fabric))
-    models = {name: fabric.setup_module(model) for name, model in models.items()}
+    noisy_training = "noisy_training" in config and config["property_predictor"]["noisy_training"]
+    print("Noisy Training: ", noisy_training)
+    ## TODO Remove once the statement evaluates correctly
+    noisy_training = True
+    if noisy_training:
+        models = nn.ModuleDict(create_noise_aware_single_property_predictors(config, fabric))
+        models = {name: fabric.setup_module(model) for name, model in models.items()}
+    else:
+        models = nn.ModuleDict(create_single_property_predictors(config, fabric))
+        models = {name: fabric.setup_module(model) for name, model in models.items()}
     # models.to(fabric.device)
     criterion = torch.nn.MSELoss(reduction="mean")
     val_criterion = torch.nn.L1Loss(reduction="mean")
@@ -101,6 +110,24 @@ def main(config):
     optimizer = fabric.setup_optimizers(optimizer)
     
     # models, optimizer = fabric.setup(models, optimizer)
+
+    ## Initialize flow matching model for noisy training
+    if noisy_training:
+        checkpoint_nffm = fabric.load(os.path.join(config["nffm_pretrained_path"], "checkpoint.pth.tar"))
+        config_ckpt = checkpoint_nffm["config"]
+        for key in config.keys():
+            if key in config_ckpt and isinstance(config_ckpt[key], omegaconf.dictconfig.DictConfig):
+                config_ckpt[key].update(config[key])
+            else:
+                config_ckpt[key] = config[key]
+        config = config_ckpt
+        fabric.print(f"updated config: {config}")
+    
+        # load checkpoint
+        with torch.no_grad():
+            nffm = create_nffm(config, fabric)
+            nffm, code_stats, _ = load_checkpoint_fm(nffm, config["nffm_pretrained_path"], fabric=fabric)
+            nffm = fabric.setup_module(nffm)
 
     ##############################
     # metrics
@@ -144,10 +171,12 @@ def main(config):
             criterion,
             optimizer,
             metrics,
+            noisy_training,
             config,
             prop_stats,
             acc_iter,
             fabric,
+            flow_model=nffm,
             field_maker=field_maker
         )
 
@@ -165,10 +194,12 @@ def main(config):
                         val_criterion,
                         optimizer,
                         metrics,
+                        noisy_training,
                         config,
                         prop_stats,
                         acc_iter,
                         fabric,
+                        flow_model=nffm,
                         field_maker=field_maker
                     )
         # save
@@ -205,11 +236,13 @@ def train(
     criterion: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
     metrics: torchmetrics.MeanMetric,
+    noisy_training: bool,
     config: dict,
     stats: dict,
     acc_iter: int = 0,
     fabric: object = None,
     field_maker: FieldMaker=None,
+    flow_model: torch.nn.Module=None,
 ) -> tuple:
     metrics.reset()
     for model in models.values():
@@ -217,6 +250,8 @@ def train(
     # models.train()
     # optimizer.zero_grad()
 
+    batch_size = config["dset"]["batch_size"]
+    latent_dim = config["decoder"]["code_dim"]
     per_model_loss = {name: 0.0 for name in models}
     n_batches = 0
 
@@ -248,9 +283,20 @@ def train(
         # prop_targets = torch.stack(columns, dim=1)
 
         total_loss = 0.0
+        
+        if noisy_training:
+            x0 = sample_normal(batch_size, latent_dim).to(model.device)
+            t = float(torch.empty(1).uniform_(config["property_predictor"]["t_min"], config["property_predictor"]["t_max"]).item())
+            x_t = (1 - t) * x0 + t * codes
+            t_batch = torch.full((batch_size, 1), t, device=model.device)
+            x1_hat = flow_model(x_t, t_batch)
+            # print("X1 hat size: ", x1_hat.size())
 
         for name, model in models.items():
-            pred = model(codes).squeeze(-1)
+            if noisy_training:
+                pred = model(x1_hat, t_batch).squeeze(-1)
+            else:
+                pred = model(codes).squeeze(-1)
             loss = compute_loss(prop_targets[name], pred, criterion)
             total_loss += loss
             per_model_loss[name] += loss.item()
@@ -263,7 +309,7 @@ def train(
         n_batches += 1
 
     end = time.time()
-    print(f"Time to train: {end - start}s")
+    print(f"Time for epoch: {end - start}s")
 
     # if epoch == 1000:
     #     print(codes)
@@ -294,15 +340,20 @@ def eval(loader: torch.utils.data.DataLoader,
     criterion: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
     metrics: torchmetrics.MeanMetric,
+    noisy_training:bool,
     config: dict,
     stats: dict,
     acc_iter: int = 0,
     fabric: object = None,
+    flow_model=None,
     field_maker: FieldMaker=None
 ) -> tuple:
 
     for model in models.values():
         model.eval()
+
+    batch_size = config["dset"]["batch_size"]
+    latent_dim = config["decoder"]["code_dim"]
 
     per_model_loss = {name: 0.0 for name in models}
     per_model_loss_real = {name: 0.0 for name in models}
@@ -332,9 +383,19 @@ def eval(loader: torch.utils.data.DataLoader,
         prop_targets_real = {name: t.to(fabric.device) for name, t in prop_targets.items()}
         prop_targets = normalize_targets(prop_targets_real, stats)
 
+        if noisy_training:
+            x0 = sample_normal(batch_size, latent_dim).to(model.device)
+            t = float(torch.empty(1).uniform_(config["property_predictor"]["t_min"], config["property_predictor"]["t_max"]).item())
+            x_t = (1 - t) * x0 + t * codes
+            t_batch = torch.full((batch_size, 1), t, device=model.device)
+            x1_hat = flow_model(x_t, t_batch)
+
 
         for name, model in models.items():
-            pred = model(codes).squeeze(-1)
+            if noisy_training:
+                pred = model(x1_hat, t_batch).squeeze(-1)
+            else:
+                pred = model(codes).squeeze(-1)
             pred_real = pred * stats[name][1] + stats[name][0]
             loss = compute_loss(prop_targets[name], pred, criterion)
             loss_real = compute_loss(prop_targets_real[name], pred_real, criterion)
