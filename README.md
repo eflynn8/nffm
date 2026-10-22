@@ -1,16 +1,7 @@
-# FuncMol: Score-based 3D molecule generation with neural fields
-This repository contains implementation of [FuncMol](https://openreview.net/forum?id=9lGJrkqJUw), a model for unconditional 3D molecule generation using neural fields:
+# Flow Matching on Neural Fields for 3D Molecule Generation and Property-Based Guidance
+This is the repository for [Flow Matching on Neural Fields](paper link), which will be presented at AI4DD at NeurIPS 2026.
 
-```
-@inproceedings{kirchmeyer2024funcmol,
-  title={Score-based 3D molecule generation with neural fields},
-  author={Kirchmeyer, Matthieu and Pinheiro, Pedro O and Saremi, Saeed},
-  booktitle={NeurIPS},
-  year={2024}
-}
-```
-
-<img src="figures/funcmol.png" alt="Sample Image">
+<img src="figures/funcmol.png" alt="Molecule generated over many sampling steps.">
 
 ## Workflow
 We assume the user have anaconda (or, preferably mamba) installed.
