@@ -1,7 +1,7 @@
 # Flow Matching on Neural Fields for 3D Molecule Generation and Property-Based Guidance
 This is the repository for [Flow Matching on Neural Fields](paper link), which will be presented at AI4DD at NeurIPS 2026.
 
-<img src="figures/funcmol.png" alt="Molecule generated over many sampling steps.">
+<img src="figures/mol_gen_traj_tan.png" alt="Molecule generated over many sampling steps.">
 
 ## Workflow
 We assume the user have anaconda (or, preferably mamba) installed.
