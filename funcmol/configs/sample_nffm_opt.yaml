@@ -6,22 +6,26 @@ defaults:
 
 debug: False
 wandb: False
-seed: 6956
+# Seeds for comparison: 1631 (G), 6956 (E), 1114 (H)
+seed: 1114
 exp_dir: exps/funcmol
-nffm_pretrained_path: exps/funcmol/nffm_transformer_qm9_20260504_145714_635534
-prop_pretrained_path: exps/prop_predictor/prop_qm9_20260808_141048_136543
-run_suffix: ""
+nffm_pretrained_path: exps/funcmol/nffm_qm9_20260504_145714_635534
+# prop_pretrained_path: exps/prop_predictor/prop_qm9_20260808_141048_136543
+prop_pretrained_path: exps/prop_predictor/prop_qm9_20261104_135029_161439
+run_suffix: "noisy_max"
 dirname: ${prop_pretrained_path}/nffm_redo/seed_${seed}/${run_suffix}
 guided_out: ${dirname}/guided_samples
 refined_out: ${dirname}/refined_samples
 guided_x1_hat_path: ""
 stage: both
+noisy_training: True
 
 
 num_samples: 10000
 batch_size: 1000
 
-property_name: "mu"
+property_name: "gap"
+mode: "maximize"
 
 normalize_codes: 1
 on_the_fly: True
