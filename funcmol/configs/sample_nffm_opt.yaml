@@ -1,0 +1,59 @@
+defaults:
+  - dset: qm9
+  - wjs: wjs_sampling
+  - override hydra/job_logging: custom
+  - _self_
+
+debug: False
+wandb: False
+# Seeds for comparison: 1631 (G), 6956 (E), 1114 (H)
+seed: 1114
+exp_dir: exps/funcmol
+nffm_pretrained_path: exps/funcmol/nffm_qm9_20260504_145714_635534
+# prop_pretrained_path: exps/prop_predictor/prop_qm9_20260808_141048_136543
+prop_pretrained_path: exps/prop_predictor/prop_qm9_20261104_135029_161439
+run_suffix: "noisy_max"
+dirname: ${prop_pretrained_path}/nffm_redo/seed_${seed}/${run_suffix}
+guided_out: ${dirname}/guided_samples
+refined_out: ${dirname}/refined_samples
+guided_x1_hat_path: ""
+stage: both
+noisy_training: True
+
+
+num_samples: 10000
+batch_size: 1000
+
+property_name: "gap"
+mode: "maximize"
+
+normalize_codes: 1
+on_the_fly: True
+
+# property predictor
+property_predictor:
+  trunk_widths: [512, 256]
+  head_hidden_dim: 64
+  num_properties: 12
+  dropout: 0.1
+  property_names: [
+    "mu", "alpha", "homo", "lumo", "gap",
+    "r2", "zpve", "u0", "u298", "h298", "g298", "cv",
+  ]
+
+# guidance values
+guidance_scale: 100000
+t0: 0.25
+refine_num_steps: 125
+
+
+# set the running dir
+hydra:
+  run:
+    dir: ./${dirname}
+  job:
+    config:
+      override_dirname:
+        kv_sep: ""
+        item_sep: "_"
+        exclude_keys: ["exp_dir"]

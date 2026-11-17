@@ -106,6 +106,8 @@ class FieldDataset(Dataset):
         sample_raw = self.data[index]
         sample = self._preprocess_molecule(sample_raw)
         sample.update({"xs": self._get_xs(sample)})
+        if self.dset_name == 'qm9':
+            sample.update({"props": sample_raw["target"]})
 
         return sample
 

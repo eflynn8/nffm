@@ -29,7 +29,7 @@ def setup_fabric(config: dict, find_unused_parameters=False) -> L.Fabric:
     logger = None
     if config["wandb"]:
         logger = WandbLogger(
-            project="funcmol",
+            project=config.get("project_name","funcmol"),
             # entity=getpass.getuser(),
             entity="eflynn8",
             config=OmegaConf.to_container(config),

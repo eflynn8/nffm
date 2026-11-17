@@ -240,6 +240,7 @@ class FuncMol(nn.Module):
         molecules_xyz = save_xyz(mols, save_dir, fabric, atom_elements=config["dset"]["elements"])
         convert_xyzs_to_sdf(save_dir, fabric=fabric)
 
-        del mols, codes, batched_codes, codes_all
+        # del mols, codes, batched_codes, codes_all
+        del mols, batched_codes, codes_all
 
-        return molecules_xyz
+        return molecules_xyz, codes
