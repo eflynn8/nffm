@@ -363,9 +363,7 @@ def eval(loader: torch.utils.data.DataLoader,
         index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
         loader.dataset.load_codes(index)
 
-    for batch in loader:
-        adjust_learning_rate(optimizer, acc_iter, config)
-        acc_iter += 1
+    for batch_idx, batch in enumerate(loader):
 
         if config["on_the_fly"]:
             with torch.no_grad():
@@ -384,12 +382,21 @@ def eval(loader: torch.utils.data.DataLoader,
         prop_targets = normalize_targets(prop_targets_real, stats)
 
         if noisy_training:
-            x0 = sample_normal(batch_size, latent_dim).to(model.device)
-            t = float(torch.empty(1).uniform_(config["property_predictor"]["t_min"], config["property_predictor"]["t_max"]).item())
+            # x0 = sample_normal(batch_size, latent_dim).to(model.device)
+            # t = float(torch.empty(1).uniform_(config["property_predictor"]["t_min"], config["property_predictor"]["t_max"]).item())
+            # x_t = (1 - t) * x0 + t * codes
+            # t_batch = torch.full((batch_size, 1), t, device=model.device)
+            # x1_hat = flow_model(x_t, t_batch)
+            
+            ## New Version:
+            gen = torch.Generator(device=model.device).manual_seed(config["seed"] + batch_idx)
+            x0 = torch.randn(batch_size, latent_dim, generator=gen, device=model.device)
+            t = float(torch.empty(1, device=model.device).uniform_(
+                config["property_predictor"]["t_min"], config["property_predictor"]["t_max"], generator=gen
+            ).item())
             x_t = (1 - t) * x0 + t * codes
             t_batch = torch.full((batch_size, 1), t, device=model.device)
             x1_hat = flow_model(x_t, t_batch)
-
 
         for name, model in models.items():
             if noisy_training:

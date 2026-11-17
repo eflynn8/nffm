@@ -550,7 +550,7 @@ def sample(
     eps = 1e-4
     # alpha = 0.9
 
-    # t0 = time.time()
+    start = time.time()
     # num_steps = 200
     # fabric.print(f">>Sampling with {num_steps} steps")
     # with torch.no_grad():
@@ -614,11 +614,15 @@ def sample(
 
     # plot_codes_umap(codes_np, samples_np, traj=traj, times=times, filename=f"debug_plots/UMAP_eps_{eps}_traj_E_{epoch}.png")
     # animate_codes_pca_points_only(codes_np, samples_np, traj=traj, times=times, stride=50, filename=f"PCA_traj_E_{epoch}.mp4")
-    
+    end = time.time()
+    fabric.print(f">> done sampling (time ellapsed: {(end - start):.2f}s")
+
     make_molecules(x, dec_module, dirname_out, config, fabric)
     if viz_traj:
         traj = torch.cat(traj, dim=0)
         make_molecules(traj, dec_module, dirname_out, config, fabric, fname="generation_traj.sdf")
+    end = time.time()
+    fabric.print(f">> done sampling and molecules output (time ellapsed: {(end - start):.2f}s")
 
     return x
 

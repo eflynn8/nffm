@@ -8,7 +8,7 @@ from funcmol.train_nffm import sample
 from funcmol.utils.utils_base import setup_fabric
 from funcmol.utils.utils_nf import load_neural_field
 from funcmol.utils.utils_fm import load_checkpoint_fm
-from funcmol.downstream.prop_predictor import SinglePropertyPredictor
+from funcmol.downstream.prop_predictor import SinglePropertyPredictor, NoiseAwareSinglePropertyPredictor
 
 @hydra.main(config_path="configs", config_name="sample_nffm_opt", version_base=None)
 def main(config):
@@ -38,6 +38,7 @@ def main(config):
         dec_module.set_code_stats(code_stats)
 
     # load property predictor
+    noisy_training = config.get("noisy_training", False)
     with torch.no_grad():
         checkpoint_prop = fabric.load(os.path.join(config["prop_pretrained_path"], "checkpoint.pth.tar"))
         prop_config = checkpoint_prop["config"]
@@ -50,12 +51,21 @@ def main(config):
         config["prop_pred_config"] = prop_config
         fabric.print(f"property predictor config: {config['prop_pred_config']}")
 
-        property_model = SinglePropertyPredictor(
-            input_dim=config["prop_pred_config"]["decoder"]["code_dim"],
-            trunk_widths=config["prop_pred_config"]["property_predictor"]["trunk_widths"],
-            head_hidden_dim=config["prop_pred_config"]["property_predictor"]["head_hidden_dim"],
-            dropout=config["prop_pred_config"]["property_predictor"]["dropout"],
-        )
+        if noisy_training:
+            property_model = NoiseAwareSinglePropertyPredictor(
+                input_dim=config["prop_pred_config"]["decoder"]["code_dim"],
+                trunk_widths=config["prop_pred_config"]["property_predictor"]["trunk_widths"],
+                head_hidden_dim=config["prop_pred_config"]["property_predictor"]["head_hidden_dim"],
+                dropout=config["prop_pred_config"]["property_predictor"]["dropout"],
+                time_embed_dim=config["prop_pred_config"]["property_predictor"].get("time_embed_dim", 64)
+            )
+        else:
+            property_model = SinglePropertyPredictor(
+                input_dim=config["prop_pred_config"]["decoder"]["code_dim"],
+                trunk_widths=config["prop_pred_config"]["property_predictor"]["trunk_widths"],
+                head_hidden_dim=config["prop_pred_config"]["property_predictor"]["head_hidden_dim"],
+                dropout=config["prop_pred_config"]["property_predictor"]["dropout"],
+            )
         property_model.load_state_dict(checkpoint_prop["state_dicts"][config["property_name"]])
         property_model = fabric.setup_module(property_model)
         property_model.eval()
@@ -75,14 +85,14 @@ def main(config):
     guidance_scale = config["guidance_scale"]
     print(f"Guidance level: {guidance_scale}")
 
-    spec = [make_guidance_spec(property_name, property_model, target_stats[property_name], "maximize")]
+    spec = [make_guidance_spec(property_name, property_model, target_stats[property_name], config.get("mode", "maximize"))]
 
     ## Allowing for running just guided or refined
     stage = config.get("stage", "both")  # "guided" | "refine" | "both"
     guidance_scale = config["guidance_scale"]
 
     if stage in ("guided", "both"):
-        x1_hat = guided_sample(nffm, dec_module, config, fabric, spec, guidance_scale=guidance_scale)
+        x1_hat = guided_sample(nffm, dec_module, config, fabric, spec, guidance_scale=guidance_scale, noisy_training=noisy_training)
         guided_x1_hat_path = config["guided_x1_hat_path"]
         if stage == "guided":
             os.makedirs(os.path.dirname(guided_x1_hat_path), exist_ok=True)
@@ -198,6 +208,63 @@ def guidance_loss(spec: dict, x1_hat: torch.Tensor) -> torch.Tensor:
         return (below ** 2 + above ** 2).mean()
  
     raise ValueError(f"Unknown guidance mode: {spec['mode']}")
+
+def apply_property_guidance_noisy(
+    x1_hat: torch.Tensor,
+    t: torch.Tensor,
+    fabric: object,
+    guidance_specs: list,
+    guidance_scale: float,
+) -> torch.Tensor:
+    with torch.enable_grad():
+        x1_hat_copy = x1_hat.detach().clone().requires_grad_(True)
+        total_loss = 0.0
+        for spec in guidance_specs:
+            total_loss = total_loss + spec["weight"] * guidance_loss_noisy(spec, x1_hat_copy, t)
+
+        with torch.no_grad():
+            pred_before = guidance_specs[0]["model"](x1_hat_copy, t).squeeze(-1)
+            raw_before = pred_before * guidance_specs[0]["std"] + guidance_specs[0]["mean"]
+
+        fabric.backward(total_loss)
+        grad = x1_hat_copy.grad.detach()
+
+    x1_hat_guided = (x1_hat_copy - guidance_scale * grad).detach()
+    with torch.no_grad():
+        pred_after = guidance_specs[0]["model"](x1_hat_guided, t).squeeze(-1)
+        raw_after = pred_after * guidance_specs[0]["std"] + guidance_specs[0]["mean"]
+        fabric.print(
+            f"  [{guidance_specs[0]['name']}] "
+            f"t={t.mean().item():.4f}  "
+            f"grad_norm={grad.norm().item():.6f}  "
+            f"pred_raw before={raw_before.mean().item():.4f}  "
+            f"after={raw_after.mean().item():.4f}  "
+            f"delta={(raw_after - raw_before).mean().item():+.4f}"
+        )
+
+    return grad
+
+def guidance_loss_noisy(spec: dict, x1_hat: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    prop_pred_norm = spec["model"](x1_hat, t).squeeze(-1)
+
+    if spec["mode"] == "target":
+        target_norm = (spec["value"] - spec["mean"]) / spec["std"]
+        return F.mse_loss(prop_pred_norm, torch.full_like(prop_pred_norm, target_norm))
+ 
+    if spec["mode"] == "maximize":
+        return -prop_pred_norm.mean()
+ 
+    if spec["mode"] == "minimize":
+        return prop_pred_norm.mean()
+ 
+    if spec["mode"] == "range":
+        low_norm = (spec["bounds"][0] - spec["mean"]) / spec["std"]
+        high_norm = (spec["bounds"][1] - spec["mean"]) / spec["std"]
+        below = F.relu(low_norm - prop_pred_norm)
+        above = F.relu(prop_pred_norm - high_norm)
+        return (below ** 2 + above ** 2).mean()
+ 
+    raise ValueError(f"Unknown guidance mode: {spec['mode']}")
     
 
 @torch.no_grad()
@@ -208,6 +275,7 @@ def guided_sample(
     fabric: object,
     guidance_specs: list,
     guidance_scale: float = 1.0,
+    noisy_training: bool = False,
 ) -> None:
     model.eval()
 
@@ -243,8 +311,10 @@ def guided_sample(
         # grad = apply_property_guidance(x1_hat, fabric, guidance_specs, guidance_scale)
         ## Calculate velocity field based on x1
         v = (x1_hat - x) / max(1.0 - float(t), eps)
-
-        grad = apply_property_guidance(x1_hat, fabric, guidance_specs, guidance_scale)
+        if noisy_training:
+            grad = apply_property_guidance_noisy(x1_hat, t_batch, fabric, guidance_specs, guidance_scale)
+        else:
+            grad = apply_property_guidance(x1_hat, fabric, guidance_specs, guidance_scale)
         v = v - guidance_scale * grad
 
         ## Update x based on velocity
