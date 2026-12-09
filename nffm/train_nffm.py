@@ -1,0 +1,712 @@
+import os
+import sys
+import time
+from nffm.dataset.field_maker import FieldMaker
+import hydra
+from omegaconf import OmegaConf
+import torch
+import torchmetrics
+
+from nffm.models.funcmol import create_funcmol
+from nffm.models.nffm import create_nffm, sample_data, sample_normal, sample_time, make_molecules
+from nffm.utils.utils_fm import (
+    add_noise_to_code, load_checkpoint_nffm, log_metrics,
+    compute_code_stats_offline, compute_codes, compute_ot_perm, compute_ot_fast
+)
+from nffm.models.adamw import AdamW
+from nffm.models.ema import ModelEma
+from nffm.utils.utils_base import setup_fabric
+from nffm.utils.utils_nf import infer_codes_occs_batch, load_neural_field, normalize_code
+from nffm.utils.sample_metrics import eval_train_samples, eval_unbound_atoms
+from nffm.utils.debug_tools import plot_codes_umap, plot_loss_over_sample, animate_codes_umap, animate_codes_umap_points_only, animate_codes_pca_points_only
+from nffm.dataset.dataset_code import create_code_loaders
+from nffm.dataset.dataset_field import create_field_loaders
+
+
+@hydra.main(config_path="configs", config_name="train_nffm_qm9", version_base=None)
+def main(config):
+    fabric = setup_fabric(config)
+
+    # field_maker
+    field_maker = FieldMaker(config, sample_points=False)
+    field_maker = field_maker.to(fabric.device)
+
+    exp_name, dirname = config["exp_name"], config["dirname"]
+    if not config["on_the_fly"]:
+        codes_dir = config["codes_dir"]
+    config = OmegaConf.to_container(config)
+    config["exp_name"], config["dirname"] = exp_name, dirname  # TODO: make this better
+    if not config["on_the_fly"]:
+        config["codes_dir"] = codes_dir
+    fabric.print(">> saving experiments in:", config["dirname"])
+
+    ##############################
+    # load pretrained neural field
+    nf_checkpoint = fabric.load(os.path.join(config["nf_pretrained_path"], "model.pt"))
+    enc, dec = load_neural_field(nf_checkpoint, fabric)
+    dec_module = dec.module if hasattr(dec, "module") else dec
+
+    ##############################
+    # code loaders
+    config_nf = nf_checkpoint["config"]
+    config_nf["debug"] = config["debug"]
+    config_nf["dset"]["batch_size"] = config["dset"]["batch_size"]
+
+    if config["on_the_fly"]:
+        loader_train = create_field_loaders(config, split="train", fabric=fabric)
+        loader_val = create_field_loaders(config, split="val", fabric=fabric) if fabric.global_rank == 0 else None
+        _, code_stats = compute_codes(
+            loader_train, enc, config_nf, "train", fabric, config["normalize_codes"],
+            field_maker=field_maker, code_stats=None
+        )
+    else:
+        loader_train = create_code_loaders(config, split="train", fabric=fabric)
+        loader_val = create_code_loaders(config, split="val", fabric=fabric) if fabric.global_rank == 0 else None
+        code_stats = compute_code_stats_offline(loader_train, "train", fabric, config["normalize_codes"])
+    dec_module.set_code_stats(code_stats)
+
+    config["num_iterations"] = int(config["num_epochs"] * len(loader_train))
+
+    if "total_num_epochs" in config:
+        config["num_iterations"] = int(config["total_num_epochs"] * len(loader_train))
+
+    ##############################
+    # create Funcmol, optimizer, criterion, EMA, metrics
+    # funcmol = create_funcmol(config, fabric)
+    nffm = create_nffm(config, fabric)
+    criterion = torch.nn.MSELoss(reduction="mean")
+    optimizer = AdamW(nffm.parameters(), lr=config["lr"], weight_decay=config["wd"])
+    optimizer.zero_grad()
+
+    with torch.no_grad():
+        nffm_ema = ModelEma(nffm, decay=config["ema_decay"])
+        nffm_ema = torch.compile(nffm_ema)
+    
+    nffm, optimizer = fabric.setup(nffm, optimizer)
+
+    if config["reload_model_path"] is not None:
+        fabric.print(f">> loading checkpoint from {config['reload_model_path']}")
+        nffm, optimizer, code_stats, acc_iter = load_checkpoint_nffm(nffm, config["reload_model_path"], optimizer, fabric=fabric)
+        dec_module.set_code_stats(code_stats)
+        with torch.no_grad():
+            if config["reload_model_path"] is not None:
+                nffm_ema, _, _ = load_checkpoint_nffm(nffm_ema, config["reload_model_path"], fabric=fabric)
+        print(f"Resumed at acc_iter={acc_iter}")
+    # nffm, optimizer = fabric.setup(nffm, optimizer)
+
+    ##############################
+    # metrics
+    metrics = torchmetrics.MeanMetric().to(fabric.device)
+    metrics_val = torchmetrics.MeanMetric(sync_on_compute=False).to(fabric.device)
+
+    ##############################
+    # start training
+    fabric.print(">> start training the flow matcher", config["exp_name"])
+    best_res = 1e10
+    if config["reload_model_path"] is None:
+        acc_iter = 0
+
+    for epoch in range(0, config["num_epochs"]):
+        t0 = time.time()
+
+        do_sample = False
+        if (epoch + 1) % 10 == 0:
+            do_sample = False
+
+        # train
+        train_loss, acc_iter = train_flow_matcher_endpoint(
+            loader_train,
+            enc,
+            dec_module,
+            nffm,
+            criterion,
+            optimizer,
+            metrics,
+            config,
+            do_sample,
+            nffm_ema,
+            acc_iter,
+            fabric,
+            field_maker=field_maker
+        )
+
+        # eval
+        val_loss = None
+        do_val = True
+        if (epoch + 1) % 5 == 0 and do_val:
+            with fabric.rank_zero_first():
+                if fabric.global_rank == 0:
+                    val_loss = val_flow_matcher_endpoint(
+                        loader_val,
+                        enc,
+                        dec_module,
+                        nffm_ema,
+                        criterion,
+                        metrics_val,
+                        config,
+                        field_maker=field_maker
+                    )
+                    if val_loss < best_res:
+                        best_res = val_loss
+
+        # sample and save
+        avg_frac_unbound = None
+        frac_w_unbound = None
+        sample_loss = None
+        sample_t = None
+        if ((epoch + 1) % config["sample_every"] == 0 or epoch == config["num_epochs"] - 1) and epoch != 0:
+            with fabric.rank_zero_first():
+                if fabric.global_rank == 0:
+                    # try:
+                    sample(nffm, dec_module, config, fabric, epoch)
+                    avg_frac_unbound, frac_w_unbound = eval_unbound_atoms(os.path.join(config["dirname"], "samples"))
+                        # sample(nffm, dec_module, config, fabric)
+                    # except Exception as e:
+                    #     fabric.print(f"Error during sampling: {e}")
+        
+        # save
+        if ((epoch + 1) % config["save_every"] == 0 or epoch == config["num_epochs"] - 1) and epoch != 0:
+            state = {
+                "epoch": epoch + 1,
+                "config": config,
+                "state_dict": nffm.state_dict(),
+                "state_dict_ema": nffm_ema.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "code_stats": dec_module.code_stats,
+                "acc_iter": acc_iter
+            }
+            fabric.save(os.path.join(config["dirname"], "checkpoint.pth.tar"), state)
+
+        curr_lr = optimizer.param_groups[0]["lr"]
+        # log metrics
+        log_metrics(
+            config["exp_name"],
+            epoch,
+            train_loss,
+            val_loss,
+            best_res,
+            time.time() - t0,
+            fabric,
+        )
+
+        if config["wandb"]:
+            fabric.log_dict({
+                "trainer/global_step": epoch,
+                "train_loss": train_loss,
+                "val_loss": val_loss,
+                "avg_frac_unbound": avg_frac_unbound,
+                "frac_mols_unbound": frac_w_unbound,
+                "acc_iter": acc_iter,
+                "lr": curr_lr
+            })
+        
+        if acc_iter % 50 == 0:
+            mb = torch.cuda.memory_allocated() / 1e6
+            print(f"[iter {acc_iter}] {mb:.1f} MB allocated")
+
+def train_flow_matcher(
+    loader: torch.utils.data.DataLoader,
+    enc: torch.nn.Module,
+    dec_module: torch.nn.Module,
+    model: torch.nn.Module,
+    criterion: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    metrics: torchmetrics.MeanMetric,
+    config: dict,
+    do_sample: bool = False,
+    model_ema: ModelEma=None,
+    acc_iter: int = 0,
+    fabric: object = None,
+    field_maker: FieldMaker=None,
+) -> tuple:
+    metrics.reset()
+    model.train()
+    optimizer.zero_grad()
+
+    batch_size = config["dset"]["batch_size"]
+    latent_dim = config["decoder"]["code_dim"]
+    if "grad_clip" in config.keys():
+        grad_norm = config["grad_clip"]
+    else:
+        grad_norm = 1.0
+
+    if not config["on_the_fly"]:  # and fabric.global_rank == 0:
+        index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
+        loader.dataset.load_codes(index)
+
+    for batch in loader:
+        adjust_learning_rate(optimizer, acc_iter, config)
+        acc_iter += 1
+
+        if config["on_the_fly"]:
+            with torch.no_grad():
+                codes, _ = infer_codes_occs_batch(
+                    batch, enc, config, to_cpu=False, field_maker=field_maker,
+                    code_stats=dec_module.code_stats if config["normalize_codes"] else None
+                )
+        else:
+            codes = normalize_code(batch, dec_module.code_stats)
+    
+        x1 = codes
+        x0 = sample_normal(batch_size, latent_dim).to(model.device)
+        t = sample_time(batch_size).to(model.device)
+
+        ## Do interpolation between x1 and x0
+        x_t = (1.0 - t) * x0 + t * x1
+
+        ## Calculate target velocity
+        v_star = x1 - x0
+
+        ## Predict velocity with model
+        v_hat = model(x_t, t)
+
+        ## Calculate loss
+        loss = (v_hat - v_star).pow(2).mean()
+
+        ## Update model and optimizer
+
+        optimizer.zero_grad()
+        fabric.backward(loss)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_norm)
+        optimizer.step()
+
+        model_ema.update(model)
+        metrics.update(loss)
+
+    return metrics.compute().item(), acc_iter
+
+def train_flow_matcher_endpoint(
+    loader: torch.utils.data.DataLoader,
+    enc: torch.nn.Module,
+    dec_module: torch.nn.Module,
+    model: torch.nn.Module,
+    criterion: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    metrics: torchmetrics.MeanMetric,
+    config: dict,
+    do_sample: bool = False,
+    model_ema: ModelEma=None,
+    acc_iter: int = 0,
+    fabric: object = None,
+    field_maker: FieldMaker=None,
+) -> tuple:
+    metrics.reset()
+    model.train()
+    optimizer.zero_grad()
+
+    batch_size = config["dset"]["batch_size"]
+    latent_dim = config["decoder"]["code_dim"]
+    if "grad_clip" in config.keys():
+            max_grad_norm = config["grad_clip"]
+    else:
+        max_grad_norm = 1.0
+
+
+    if not config["on_the_fly"]:  # and fabric.global_rank == 0:
+        index = torch.randint(0, loader.dataset.num_augmentations, [1])[0].item()  # random.randint(0, self.num_augmentations)
+        loader.dataset.load_codes(index)
+
+    for batch in loader:
+        adjust_learning_rate(optimizer, acc_iter, config)
+        acc_iter += 1
+
+        if config["on_the_fly"]:
+            with torch.no_grad():
+                codes, _ = infer_codes_occs_batch(
+                    batch, enc, config, to_cpu=False, field_maker=field_maker,
+                    code_stats=dec_module.code_stats if config["normalize_codes"] else None
+                )
+        else:
+            codes = normalize_code(batch, dec_module.code_stats)
+    
+        # x1 = codes.unsqueeze(0)
+        x1 = codes
+        x0 = sample_normal(batch_size, latent_dim).to(model.device)
+
+        ## Minibatch OT
+        # use_ot = torch.rand(1).item() < 0.5  # DEBUG: 50% OT, 50% random, testing if OT helps
+        if config["nffm"]["use_ot"]:
+            # print(">>Compute OT path")
+            perm = compute_ot_fast(x0, x1)
+            x0 = x0[perm]
+
+        t = sample_time(batch_size).to(model.device)
+        ## TODO: Change back, for debugging, making all ts the same
+        # t = torch.full((batch_size, 1), 0.0000, device=model.device)
+
+        ## Do interpolation between x1 and x0
+        x_t = (1.0 - t) * x0 + t * x1
+
+        ## Predict x1 with model based on xt and t
+        # x1_hat = model(x_t, t)
+
+        ## Calculate loss
+        ## Use MSE from pytorch
+        # loss = torch.square(x1_hat - x1).mean()
+        ## TODO: change back if doesn't work
+        loss = compute_loss(x1, x_t, t,  model, criterion)
+
+        ## Update model and optimizer
+        optimizer.zero_grad()
+        fabric.backward(loss)
+
+        grad_norm = fabric.clip_gradients(model, optimizer, max_norm=max_grad_norm, error_if_nonfinite=False)
+        if not torch.isfinite(grad_norm):
+            print(f"non-finite grad norm, skipping update. Loss was: {loss.item()}")
+            optimizer.zero_grad()
+        else:
+            optimizer.step()
+
+        # fabric.clip_gradients(model, optimizer, max_norm=grad_norm)
+        # optimizer.step()
+
+        model_ema.update(model)
+        metrics.update(loss)
+        
+    if do_sample:
+        ## TODO: Put back try/except
+        # try:
+        fabric.print(">>Sampling during training")
+        ## Convert x1_hat and x1 to molecules and output
+        dirname_out = os.path.join(config["dirname"], "samples")
+        os.makedirs(dirname_out, exist_ok=True)
+        make_molecules(x1, dec_module, dirname_out, config, fabric, fname="molecules_obabel_data.sdf")
+        # make_molecules(x1_hat, dec_module, dirname_out, config, fabric, fname="molecules_obabel_pred.sdf")
+    
+    # with torch.no_grad():
+    #     fabric.print(">>Predict x1 for t=0 starting from x0 in train")
+    #     t = torch.full((batch_size, 1), 0.0000, device=model.device)
+    #     x_t = (1.0 - t) * x0 + t * x1
+
+    #     x1_hat = model(x_t, t)
+    #     t0_loss = torch.square(x1_hat - x1).mean()
+
+        # fabric.print(">>Evaluating predictions vs data")
+        # eval_train_samples(dirname_out)
+
+    #     if loss < 0.24:
+    #         x1_np = x1.detach().cpu().numpy()
+    #         x1_hat_np = x1_hat.detach().cpu().numpy()
+    #         plot_codes_umap(x1_np, x1_hat_np, filename=f"UMAP_Train_{loss}.png")
+
+    #     # except Exception as e:
+    #     #     fabric.print(f"Error during sampling at training: {e}")
+    #         # sys.exit(1)
+    
+    return metrics.compute().item(), acc_iter
+
+@torch.no_grad()
+def val_flow_matcher(
+    loader: torch.utils.data.DataLoader,
+    enc: torch.nn.Module,
+    dec_module: torch.nn.Module,
+    model: torch.nn.Module,
+    criterion: torch.nn.Module,
+    metrics: torchmetrics.MeanMetric,
+    config: dict,
+    field_maker: FieldMaker=None
+) -> float:
+    """
+    Validate the denoising model on the given data loader.
+
+    Args:
+        loader (torch.utils.data.DataLoader): DataLoader for the validation dataset.
+        enc (torch.nn.Module): Encoder module.
+        dec_module (torch.nn.Module): Decoder module.
+        model (torch.nn.Module): Denoising model.
+        criterion (torch.nn.Module): Loss function.
+        metrics (torchmetrics.MeanMetric): Metric to compute the mean loss.
+        config (dict): Configuration dictionary containing various settings.
+        field_maker (FieldMaker, optional): Optional FieldMaker instance for on-the-fly code generation.
+
+    Returns:
+        float: Computed mean loss over the validation dataset.
+    """
+    batch_size = config["dset"]["batch_size"]
+    latent_dim = config["decoder"]["code_dim"]
+
+    enc = enc.module
+    model = model.module
+    model.eval()
+    metrics.reset()
+    for batch in loader:
+        if config["on_the_fly"]:
+            codes, _ = infer_codes_occs_batch(
+                batch, enc, config, to_cpu=False, field_maker=field_maker,
+                code_stats=dec_module.code_stats if config["normalize_codes"] else None
+            )
+        else:
+            codes = normalize_code(batch, dec_module.code_stats)
+        
+        x1 = codes
+        x0 = sample_normal(batch_size, latent_dim).to(model.device)
+        t = sample_time(batch_size).to(model.device)
+
+        ## Do interpolation between x1 and x0
+        x_t = (1.0 - t) * x0 + t * x1
+
+        ## Calculate target velocity
+        v_star = x1 - x0
+
+        ## Predict velocity with model
+        v_hat = model(x_t, t)
+
+        ## Calculate loss
+        loss = (v_hat - v_star).pow(2).mean()
+
+        metrics.update(loss)
+    return metrics.compute().item()
+
+@torch.no_grad()
+def val_flow_matcher_endpoint(
+    loader: torch.utils.data.DataLoader,
+    enc: torch.nn.Module,
+    dec_module: torch.nn.Module,
+    model: torch.nn.Module,
+    criterion: torch.nn.Module,
+    metrics: torchmetrics.MeanMetric,
+    config: dict,
+    field_maker: FieldMaker=None
+) -> float:
+    """
+    Validate the denoising model on the given data loader.
+
+    Args:
+        loader (torch.utils.data.DataLoader): DataLoader for the validation dataset.
+        enc (torch.nn.Module): Encoder module.
+        dec_module (torch.nn.Module): Decoder module.
+        model (torch.nn.Module): Denoising model.
+        criterion (torch.nn.Module): Loss function.
+        metrics (torchmetrics.MeanMetric): Metric to compute the mean loss.
+        config (dict): Configuration dictionary containing various settings.
+        field_maker (FieldMaker, optional): Optional FieldMaker instance for on-the-fly code generation.
+
+    Returns:
+        float: Computed mean loss over the validation dataset.
+    """
+    batch_size = config["dset"]["batch_size"]
+    latent_dim = config["decoder"]["code_dim"]
+
+    enc = enc.module
+    model = model.module
+    model.eval()
+    metrics.reset()
+    for batch in loader:
+        if config["on_the_fly"]:
+            codes, _ = infer_codes_occs_batch(
+                batch, enc, config, to_cpu=False, field_maker=field_maker,
+                code_stats=dec_module.code_stats if config["normalize_codes"] else None
+            )
+        else:
+            codes = normalize_code(batch, dec_module.code_stats)
+        
+        x1 = codes
+        x0 = sample_normal(batch_size, latent_dim).to(model.device)
+        t = sample_time(batch_size).to(model.device)
+
+        ## Do interpolation between x1 and x0
+        x_t = (1.0 - t) * x0 + t * x1
+
+        ## Predict x1 with model
+        x1_hat = model(x_t, t)
+
+        ## Calculate loss
+        # loss = (x1_hat - x1).pow(2).mean()
+        loss = compute_loss(x1, x_t, t,  model, criterion)
+
+        metrics.update(loss)
+    return metrics.compute().item()
+
+@torch.no_grad()
+def sample(
+    model: torch.nn.Module,
+    dec_module: torch.nn.Module,
+    config: dict,
+    fabric: object,
+    epoch = 0,
+    viz_traj=False
+) -> None:
+    """
+    Samples from the given model and saves the generated samples to the specified directory.
+
+    Args:
+        model (torch.nn.Module): The model to sample from.
+        dec_module (torch.nn.Module): The decoder module used during sampling.
+        config (dict): Configuration dictionary containing parameters such as 'ema_decay' and 'dirname'.
+        fabric (object): An object providing utility functions such as 'print'.
+
+    Returns:
+        None
+    """
+    if config["ema_decay"] > 0:
+        model = model.module
+    model.eval()
+
+    dirname_out = os.path.join(config["dirname"], "samples")
+    os.makedirs(dirname_out, exist_ok=True)
+
+    num_samples = config["num_samples"]
+    num_steps = config["num_steps"]
+    eps = 1e-4
+    # alpha = 0.9
+
+    start = time.time()
+    # num_steps = 200
+    # fabric.print(f">>Sampling with {num_steps} steps")
+    # with torch.no_grad():
+    #     _ = model.sample(dec=dec_module, num_samples=num_samples, num_steps=num_steps, save_dir=dirname_out, config=config, fabric=fabric)
+    # tf = time.time()
+    # fabric.print(f">> done sampling (time ellapsed: {(tf - t0):.2f}s")
+
+    ## TODO: CHANGE BACK! USING FOR DEBUGGING: Sample method from NFFM
+    width = config["decoder"]["code_dim"]
+    
+    sample_loss = None
+    sample_t = None
+    loss_per_step = []
+    endpt_loss_per_step = []
+    t_vals = []
+
+    x0 = sample_normal(num_samples, width)
+    # x0 = codes
+    ## Change out x0 with data and see if samples correctly
+    
+    if x0.dim() == 1:
+        x0 = x0.unsqueeze(0)
+    t0 = 0.0
+    t1 = 1.0
+    dt = (t1 - t0) / float(num_steps)
+
+    if viz_traj:
+        traj = [x0.detach().cpu()]
+    # times = [0]
+    x = x0.to(model.device)
+
+    for i in range(num_steps):
+        # print(f"Step {i}")
+        t = t0 + i * dt
+        t_batch = torch.full((x.shape[0], 1), t, device=model.device)
+
+        t_vals.append(t)
+        ## Predict x1
+        x1_hat = model(x, t_batch)
+
+        # if t == 0:
+        #     x_ema = x1_hat
+        # else:
+        #     x_ema = alpha * x_ema + (1 - alpha) * x1_hat
+
+        ## Calculate velocity field based on x1
+        v = (x1_hat - x) / max(1.0 - float(t), eps)
+        # v = (x1_hat - x)
+        ## Update x based on velocity
+        x = x + dt * v
+
+        if viz_traj and (i % 10 == 0 or i == num_steps-1) :
+            traj.append(x.detach().cpu())
+
+    
+    # samples_np = x.detach().cpu().numpy()
+    
+    # print(f"Sampled X: {x}")
+    # sample_code_dist = torch.norm(data - x, p=2)
+    # print(f"Sample and codes dist: {sample_code_dist}")
+
+    # plot_codes_umap(codes_np, samples_np, traj=traj, times=times, filename=f"debug_plots/UMAP_eps_{eps}_traj_E_{epoch}.png")
+    # animate_codes_pca_points_only(codes_np, samples_np, traj=traj, times=times, stride=50, filename=f"PCA_traj_E_{epoch}.mp4")
+    end = time.time()
+    fabric.print(f">> done sampling (time ellapsed: {(end - start):.2f}s")
+
+    make_molecules(x, dec_module, dirname_out, config, fabric)
+    if viz_traj:
+        traj = torch.cat(traj, dim=0)
+        make_molecules(traj, dec_module, dirname_out, config, fabric, fname="generation_traj.sdf")
+    end = time.time()
+    fabric.print(f">> done sampling and molecules output (time ellapsed: {(end - start):.2f}s")
+
+    return x
+
+
+def sample_denoiser(
+    model: torch.nn.Module,
+    dec_module: torch.nn.Module,
+    config: dict,
+    fabric: object,
+) -> None:
+    """
+    Samples from the given model and saves the generated samples to the specified directory.
+
+    Args:
+        model (torch.nn.Module): The model to sample from.
+        dec_module (torch.nn.Module): The decoder module used during sampling.
+        config (dict): Configuration dictionary containing parameters such as 'ema_decay' and 'dirname'.
+        fabric (object): An object providing utility functions such as 'print'.
+
+    Returns:
+        None
+    """
+    if config["ema_decay"] > 0:
+        model = model.module
+    model.eval()
+
+    dirname_out = os.path.join(config["dirname"], "samples")
+    os.makedirs(dirname_out, exist_ok=True)
+
+    t0 = time.time()
+    with torch.no_grad():
+        _ = model.sample(dec=dec_module, save_dir=dirname_out, config=config, fabric=fabric)
+    tf = time.time()
+    fabric.print(f">> done sampling (time ellapsed: {(tf - t0):.2f}s")
+
+
+def compute_loss(
+    x1: torch.Tensor,
+    xt: torch.Tensor,
+    t: torch.Tensor, 
+    model: torch.nn.Module,
+    criterion: torch.nn.Module,
+) -> torch.Tensor:
+    """
+    Computes the loss between the predicted outputs of the model based on x_t and t and the target endpoint, x1.
+    Args:
+        x1 (torch.Tensor): The target endpoint tensor with the true codes.
+        xt (torch.Tensor): The input tensor to be fed into the model.
+        t (torch.Tensor): The time at which to predict from.
+        model (torch.nn.Module): The neural network model used for prediction.
+        criterion (torch.nn.Module): The loss function used to compute the loss.
+    Returns:
+        torch.Tensor: The computed loss value.
+    """
+    return criterion(model(xt, t), x1)
+
+
+def adjust_learning_rate(optimizer: torch.optim.Optimizer, iteration: int, config: dict) -> float:
+    """
+    Adjusts the learning rate based on the current iteration and configuration.
+
+    Args:
+        optimizer (torch.optim.Optimizer): The optimizer object.
+        iteration (int): The current iteration.
+        config (dict): The configuration dictionary containing the learning rate and other parameters.
+
+    Returns:
+        float: The adjusted learning rate.
+    """
+    if config["use_lr_schedule"] <= 0:
+        return config["lr"]
+    else:
+        num_warmup_iter = float(config["num_warmup_iter"])
+        if iteration < config["num_warmup_iter"]:
+            lr_ratio = float((iteration + 1) / config["num_warmup_iter"])
+        else:
+            # decay proportionally with the square root of the iteration
+            lr_ratio = 1 - (iteration - config["num_warmup_iter"] + 1) / (config["num_iterations"] - config["num_warmup_iter"] + 1)
+            lr_ratio = lr_ratio ** .5
+        lr = config["lr"] * lr_ratio
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = lr
+        return lr
+
+
+if __name__ == "__main__":
+    main()
