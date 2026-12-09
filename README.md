@@ -48,37 +48,60 @@ where `$NF_PRETRAINED_PATH` is the path where the neural field `model.pt` is sav
 
 ### 4. NFFM training and sampling
 
-#### 4.1. Train the denoiser
-To eg train funcmol on GEOM-drugs (assuming the neural field was trained, see above), run:
+#### 4.1. Train the flow matching model
+To train the flow matching model NFFM to generate new QM9-like molecules, run:
+
 ```bash
-python train_fm.py --config-name train_nffm_drugs nf_pretrained_path=$NF_PRETRAINED_PATH dset.batch_size=1024
+python train_nffm.py --config-name train_nffm_qm9 nf_pretrained_path=$NF_PRETRAINED_PATH dset.batch_size=1024
+```
+where `$NF_PRETRAINED_PATH` corresponds to the pretrained nf model for QM9 in `exps/neural_field`
+
+For GEOM-drugs, run:
+```bash
+python train_nffm.py --config-name train_nffm_drugs nf_pretrained_path=$NF_PRETRAINED_PATH dset.batch_size=1024
 ```
 
-This script will save the model/configs in  `exps/funcmol/` folder. We train the denoisers with 1 A100 GPU.
+The trained model will be saved in `exps/nffm/` with associated checkpoints and configs. By default, the model is trained with `on_th_fly=True` which means that codes are computed using the trained encoder during training.
 
-We also include an option to pre-compute the codes, then train the denoiser on them. In this setting, we first infer the codes for multiple augmented versions of the dataset, save them on disk, then train the denoiser on the pre-computed codes. This approach save computation during training (by using a lot of disk space).
-
-On this setting, you need to run `infer_codes.py` to infer the code for the whole dataset and save on disk:
+For faster training for debugging or limited compute situations, the model can be trained on precomputed codes. First, precompute codes by running:
 ```bash
-python infer_codes.py split=val nf_pretrained_path=$NF_PRETRAINED_PATH split=train n_dataset_iterations=30
+python infer_codes.py nf_pretrained_path=$NF_PRETRAINED_PATH split=train n_dataset_iterations=30
 ```
-This script will generate 30 binary files, each containing the codes for all molecules of the train set with random rotations. You will need to run this for all the there splits. Then, to train the denoiser using the pre-computed codes, run:
+to precompute codes for the full dataset; run this for splits train, val, and test. This script will generate 30 binary files, each containing the codes for all molecules of the train set with random rotations.
 ```bash
-python train_fm.py --config-name train_fm_drugs nf_pretrained_path=$NF_PRETRAINED_PATH dset.batch_size=2048 on_the_fly=False
+python train_nffm.py --config-name train_nffm_drugs nf_pretrained_path=$NF_PRETRAINED_PATH dset.batch_size=2048 on_the_fly=False
 ```
 
 #### 4.2. Sample molecules
-To sample 1000 molecules with the above funcmol model, run:
+Sample new molecules using the trained flow matching model by running:
 ```bash
-python sample_fm.py --config-name sample_fm  fm_pretrained_path=$FM_PRETRAINED_PATH wjs.n_chains=200
+python sample_nffm.py --config-name sample_nffm  nffm_pretrained_path=$NFFM_PRETRAINED_PATH num_samples=1000
 ```
-where `$FM_PRETRAINED_PATH` is the path ff the pretrained funcmol model  (section 4.1).
-To change the number of walk steps (e.g. on CREMP) add `wjs.steps_wjs=10000 wjs.max_steps_wjs=10000`.
+Samples will be saved by default in the directory with the trained model, or you can specify a directory with `dirname=/path/to/nffm_samples`.
+
+### 5. Property predictor and guidance
+#### 5.1. Train the property predictor
+The above sections describe sampling molecules unconditional; for QM9, you can also generate molecules optimized for certain QM9 property ranges. We provide code to train property predictors for six QM9 properties: alpha, Cv, gap, homo, lumo, and mu.
+
+All property predictors can be trained at once by running:
+```bash
+python downstream/train_property_predictor.py --config-name train_prop_predictor_qm9  nf_pretrained_path=$NF_PRETRAINED_PATH
+```
+Update `property_predictor.property_names` in the config to change which properties to train for. The trained checkpoint containing all trained property predictors will be saved by default in `exps/prop_predictor`.
+
+#### 5.2. Guided sampling based on QM9 properties
+Once the property predictor is trained, it can be used to guide samples to either maximize or minimize the properties trained for. This will use the same flow matching model trained in Step 4.1. To perform guided sampling, run:
+```bash
+python sample_nffm_optimized.py --config-name sample_nffm_opt nffm_pretrained_path=$NFFM_PRETRAINED_PATH num_samples=1000 property_name=alpha mode=maximize
+```
+Guided and refined samples will be saved in the same directory as the trained property predictor under `guided_samples` and `refined_samples`. The refined_samples are property-optimized samples corrected with further sampling steps to correspond to valid molecules.
+
+You can adjust the guidance scale, which controls how strongly guidance is applied, by changing `guidance_scale` in configs/sample_nffm_opt.yaml. Following guidance, refinement runs a smaller number of sampling steps starting from the end result of guidance to correct neural field modulation code samples that drifted off the manifold of valid modulation codes. The amount of refinement can be controlled by config parameters `t0` and `refine_num_steps`.
 
 ## Acknowledgements
 This repo is originally a fork of [FuncMol](https://github.com/prescient-design/funcmol) by Kirchmeyer et al. Thanks to Matthew Kirchmeyer and the rest of the FuncMol team for releasing the code to train the neural fields and FuncMol denoiser as well as associated documentation.
 
 ## License
-This code is released under the Genentech Non-Commercial Software License Version 1.0, October 2023. See LICENSE.txt for details.
+This repo is originally a fork of [FuncMol](https://github.com/prescient-design/funcmol) which was released under the Genentech Non-Commercial Software License Version 1.0, October 2023. See LICENSE.txt for details. Files in this repository have been modified from the original version; changes primarily include modification of training script for NFFM model, changes to utils files to inlcude additional dataset information for guidance and debugging, and updates to model checkpoint saving and reloading. Full change details can be found in the git history.
 
-The Voxel class in funcmol/dataset/field_maker.py is a modified version of https://bitbucket.org/grogdrinker/pyuul/src/master/pyuul/VolumeMaker.py and is covered separately by the LGPLv3 license. See LICENCE_LGPLv3.txt for details.
+The Voxel class in nffm/dataset/field_maker.py is a modified version of https://bitbucket.org/grogdrinker/pyuul/src/master/pyuul/VolumeMaker.py and is covered separately by the LGPLv3 license. See LICENCE_LGPLv3.txt for details.
