@@ -1,0 +1,45 @@
+import os
+from nffm.models.nffm import create_nffm
+import hydra
+import torch
+import omegaconf
+from nffm.train_nffm import sample
+from nffm.utils.utils_base import setup_fabric
+from nffm.utils.utils_nf import load_neural_field
+from nffm.utils.utils_fm import load_checkpoint_fm
+
+
+@hydra.main(config_path="configs", config_name="sample_nffm", version_base=None)
+def main(config):
+    # Initial setup
+    fabric = setup_fabric(config)
+
+    checkpoint_nffm = fabric.load(os.path.join(config["nffm_pretrained_path"], "checkpoint.pth.tar"))
+    config_ckpt = checkpoint_nffm["config"]
+    for key in config.keys():
+        if key in config_ckpt and isinstance(config_ckpt[key], omegaconf.dictconfig.DictConfig):
+            config_ckpt[key].update(config[key])
+        else:
+            config_ckpt[key] = config[key]
+    config = config_ckpt
+    fabric.print(f"updated config: {config}")
+
+    # load checkpoint
+    with torch.no_grad():
+        nffm = create_nffm(config, fabric)
+        nffm, code_stats, _ = load_checkpoint_fm(nffm, config["nffm_pretrained_path"], fabric=fabric)
+        nffm = fabric.setup_module(nffm)
+
+        nf_checkpoint = fabric.load(os.path.join(config["nf_pretrained_path"], "model.pt"))
+        config_nf = nf_checkpoint["config"]
+        _, dec = load_neural_field(nf_checkpoint, fabric, config=config_nf)
+        dec_module = dec.module if hasattr(dec, "module") else dec
+        dec_module.set_code_stats(code_stats)
+
+    # ----------------------
+    # sample
+    fabric.print(">> saving samples in", config["dirname"])
+    sample(nffm, dec_module, config, fabric, viz_traj=True)
+
+if __name__ == "__main__":
+    main()

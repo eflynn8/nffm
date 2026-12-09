@@ -1,0 +1,24 @@
+defaults:
+  - dset: qm9
+  - wjs: wjs_sampling
+  - override hydra/job_logging: custom
+  - _self_
+
+debug: False
+wandb: False
+seed: 8265
+exp_dir: exps/funcmol
+nffm_pretrained_path: exps/funcmol/nffm_qm9_20260504_145714_635534
+dirname: ${nffm_pretrained_path}/nffm_samples_time
+num_samples: 1
+
+# set the running dir
+hydra:
+  run:
+    dir: ./${dirname}
+  job:
+    config:
+      override_dirname:
+        kv_sep: ""
+        item_sep: "_"
+        exclude_keys: ["exp_dir"]
