@@ -1,46 +1,44 @@
 # Flow Matching on Neural Fields for 3D Molecule Generation and Property-Based Guidance
-This is the repository for [Flow Matching on Neural Fields](paper link), which will be presented at AI4DD at NeurIPS 2026.
+This is the repository for [Flow Matching on Neural Fields](paper link), which was presented at AI4DD at NeurIPS 2026. This work, NFFM, generates 3D molecules unconditionally based on voxelized molecules encoded as neural fields. Each molecule can be represented as a vector that is provided as input to the neural field decoder to reconstruct the molecule corresponding to the modulation code (vector). We train a flow matching model to sample new modulation codes that decode to unique, valid molecules.
 
 <img src="figures/mol_gen_traj_tan.png" alt="Molecule generated over many sampling steps.">
 
+This codebase provides code to train the neural field encoder-decoder (courtesy of [Kirchmeyer et al](https://github.com/prescient-design/funcmol)), and NFFM, a flow matching model to generate new molecules as neural field modulation codes. This repo also contains the code to train FuncMol, the original method for cWJS sampling by Kirchmeyer et al that is compared against in Flow Matching on Neural Fields.
+
 ## Workflow
-We assume the user have anaconda (or, preferably mamba) installed.
+Conda or Mamba are required to run this workflow.
 Multi GPU support is managed with Pytorch Lightning Fabric.
 Configs are managed with Hydra and logging is managed by WandB.
 
 ### 1. Install the environment
-Install the funcmol env and package:
+Install the nffm env and package:
 ```bash
-mamba env create -f env.yml
-conda activate funcmol
+conda env create -f env.yml
+conda activate nffm
 pip install -e .
 ```
 
-### 2. Prepare data
+### 2. Prepare QM9 and GEOM-drugs data
 To preprocess the QM9 data, run:
 ```bash
-cd funcmol/dataset; python create_data_qm9.py
+cd nffm/dataset; python create_data_qm9.py
 ```
 
 And to preprocess the GEOM-drugs data, run:
 ```bash
-cd funcmol/dataset; python create_data_geom_drugs.py
+cd nffm/dataset; python create_data_geom_drugs.py
 ```
 
 These two scripts will preprocess the QM9 and the GEOM-drugs dataset (it will take dozens of minutes to process the GEOM-drugs dataset). We use the split on the official [MiDi's implementation](https://github.com/cvignac/MiDi).
 
-To preprocess CREMP data, first download `pickle.tar.gz` (and untar it) and `summary.csv` from [this link](https://zenodo.org/records/7931445) and place them in `dataset/data/cremp/`. Then, run the following command to generate the dataset with 50 conformers per molecule:
-```bash
-cd funcmol/dataset; python create_data_cremp.py
-```
-
 ### 3. Train the neural field (NF)
-FuncMol is a generative model in latent space. We release the code for the setting where the latent space is constructed with an auto-encoder. The decoder is a conditional neural field and the encoder is a 3D CNN. To train the neural field-based auto-encoder on QM9, run the following command:
+Prior to training or generating with NFFM, train the neural field encoder and decoder (jointly). We use the auto-encoding setting where the encoder and decoder are trained jointly to optimize the latent space of neural field modulation codes.
+To train the neural field-based auto-encoder on QM9, run the following command:
 ```bash
 python train_nf.py --config-name train_nf_qm9
 ```
-To train on GEOM-drugs or CREMP, use the configs `train_nf_drugs`, `train_nf_cremp`, respectively.
-These scripts will save the neural field weights and configs in `exps/neural_field/`. We train the neural fields with 2 A100 GPUs.
+To train on GEOM-drugs, use the configs `train_nf_drugs`.
+These scripts will save the neural field weights and configs in `exps/neural_field/`
 
 To evaluate the neural field, run:
 ```bash
@@ -48,12 +46,12 @@ python eval_nf.py nf_pretrained_path=$NF_PRETRAINED_PATH
 ```
 where `$NF_PRETRAINED_PATH` is the path where the neural field `model.pt` is saved. This script will save some reconstructed samples (in .sdf file format) on the NF folder.
 
-### 4. FuncMol training and sampling
+### 4. NFFM training and sampling
 
 #### 4.1. Train the denoiser
 To eg train funcmol on GEOM-drugs (assuming the neural field was trained, see above), run:
 ```bash
-python train_fm.py --config-name train_fm_drugs nf_pretrained_path=$NF_PRETRAINED_PATH dset.batch_size=1024
+python train_fm.py --config-name train_nffm_drugs nf_pretrained_path=$NF_PRETRAINED_PATH dset.batch_size=1024
 ```
 
 This script will save the model/configs in  `exps/funcmol/` folder. We train the denoisers with 1 A100 GPU.
@@ -76,6 +74,9 @@ python sample_fm.py --config-name sample_fm  fm_pretrained_path=$FM_PRETRAINED_P
 ```
 where `$FM_PRETRAINED_PATH` is the path ff the pretrained funcmol model  (section 4.1).
 To change the number of walk steps (e.g. on CREMP) add `wjs.steps_wjs=10000 wjs.max_steps_wjs=10000`.
+
+## Acknowledgements
+This repo is originally a fork of [FuncMol](https://github.com/prescient-design/funcmol) by Kirchmeyer et al. Thanks to Matthew Kirchmeyer and the rest of the FuncMol team for releasing the code to train the neural fields and FuncMol denoiser as well as associated documentation.
 
 ## License
 This code is released under the Genentech Non-Commercial Software License Version 1.0, October 2023. See LICENSE.txt for details.
