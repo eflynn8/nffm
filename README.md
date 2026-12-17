@@ -1,5 +1,5 @@
 # Flow Matching on Neural Fields for 3D Molecule Generation and Property-Based Guidance
-This is the repository for [Flow Matching on Neural Fields](paper link), which was presented at AI4DD at NeurIPS 2026. This work, NFFM, generates 3D molecules unconditionally based on voxelized molecules encoded as neural fields. Each molecule can be represented as a vector that is provided as input to the neural field decoder to reconstruct the molecule corresponding to the modulation code (vector). We train a flow matching model to sample new modulation codes that decode to unique, valid molecules.
+This is the repository for [Flow Matching on Neural Fields](https://openreview.net/forum?id=Jb8tatRa8D), which was presented at AI4DD at NeurIPS 2026. This work, NFFM, generates 3D molecules unconditionally based on voxelized molecules encoded as neural fields. Each molecule can be represented as a vector that is provided as input to the neural field decoder to reconstruct the molecule corresponding to the modulation code (vector). We train a flow matching model to sample new modulation codes that decode to unique, valid molecules.
 
 <img src="figures/mol_gen_traj_tan.png" alt="Molecule generated over many sampling steps.">
 
